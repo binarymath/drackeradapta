@@ -7,39 +7,80 @@ app.use(express.json({ limit: '2mb' }));
 
 app.post('/api/imagen', async (req, res) => {
   try {
-    const { apiKey, prompt, aspectRatio } = req.body || {};
-    
+    const { apiKey, prompt, aspectRatio, imageSize } = req.body || {};
+
     if (!apiKey) return res.status(400).json({ error: 'Missing apiKey' });
     if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
 
-    // Configuração correta para Imagen 3
-    const model = 'imagen-3.0-generate-001';
+    // 1ª Tentativa: Gemini Nano Banana 2.1 (nativo v1beta generateContent)
+    const nanoModel = 'gemini-nano-banana-2.1';
+    const nanoUrl = `https://generativelanguage.googleapis.com/v1beta/models/${nanoModel}:generateContent`;
+
+    const nanoPayload = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: {
+          aspectRatio: aspectRatio || '1:1',
+          imageSize: imageSize || '1K',
+        },
+      },
+    };
+
+    try {
+      const nanoResp = await fetch(nanoUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(nanoPayload),
+      });
+
+      if (nanoResp.ok) {
+        const nanoData = await nanoResp.json();
+        const parts = nanoData?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p.inlineData?.data);
+        if (imgPart?.inlineData?.data) {
+          return res.json({
+            ...nanoData,
+            model: nanoModel,
+            predictions: [
+              {
+                bytesBase64Encoded: imgPart.inlineData.data,
+                mimeType: imgPart.inlineData.mimeType || 'image/png',
+              },
+            ],
+          });
+        }
+      }
+    } catch (nanoErr) {
+      console.warn('Gemini Nano Banana 2.1 proxy fallback triggered:', nanoErr.message);
+    }
+
+    // 2ª Tentativa: Fallback para Imagen predict
+    const model = 'imagen-4.0-generate-001';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:predict`;
 
-    // A estrutura para IMAGEN via REST API (Generative Language) é baseada em 'instances'
     const payload = {
-      instances: [
-        { prompt: prompt }
-      ],
+      instances: [{ prompt }],
       parameters: {
         sampleCount: 1,
-        // O Imagen aceita aspectRatios como "1:1", "16:9", "9:16", etc.
-        aspectRatio: aspectRatio || "1:1" 
-      }
+        aspectRatio: aspectRatio || '1:1',
+      },
     };
 
     const resp = await fetch(url, {
       method: 'POST',
-      headers: { 
+      headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey // Melhor prática: Header em vez de URL
+        'x-goog-api-key': apiKey,
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
     });
 
     const text = await resp.text();
 
-    // Tratamento de erro da API do Google
     if (!resp.ok) {
       console.error('Google API Error:', text);
       try {
@@ -50,16 +91,63 @@ app.post('/api/imagen', async (req, res) => {
       }
     }
 
-    // Sucesso
     const data = JSON.parse(text);
-    
-    // A resposta do Imagen 3 geralmente vem em: predictions[0].bytesBase64Encoded
-    // ou predictions[0].mimeType e bytes. Vamos retornar o JSON bruto para o front tratar.
     return res.json(data);
-
   } catch (err) {
     console.error('Server Error:', err);
     return res.status(500).json({ error: String(err?.message || err) });
+  }
+});
+
+// Endpoint proxy gratuito de geração de imagem (Pollinations -> Data URL sem problemas de CORS para PDF/PNG)
+app.post('/api/free-image', async (req, res) => {
+  try {
+    const { prompt, aspectRatio = '4:3' } = req.body || {};
+    if (!prompt) return res.status(400).json({ error: 'Missing prompt' });
+
+    const dimensions =
+      aspectRatio === '1:1'
+        ? { width: 768, height: 768 }
+        : aspectRatio === '16:9'
+          ? { width: 960, height: 540 }
+          : { width: 800, height: 600 };
+
+    const seed = Math.floor(Math.random() * 1000000);
+    const encoded = encodeURIComponent(String(prompt).slice(0, 500));
+    const url = `https://image.pollinations.ai/prompt/${encoded}?width=${dimensions.width}&height=${dimensions.height}&seed=${seed}&nologo=true&enhance=true`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+
+    try {
+      const resp = await fetch(url, {
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: { Accept: 'image/*' },
+      });
+
+      if (!resp.ok) {
+        return res.status(resp.status).json({ error: `Pollinations HTTP ${resp.status}` });
+      }
+
+      const contentType = resp.headers.get('content-type') || 'image/jpeg';
+      if (!contentType.startsWith('image/')) {
+        return res.status(502).json({ error: 'Resposta inválida do provedor gratuito de imagem' });
+      }
+
+      const buffer = Buffer.from(await resp.arrayBuffer());
+      if (buffer.length < 1024) {
+        return res.status(502).json({ error: 'Imagem retornada vazia' });
+      }
+
+      const dataUrl = `data:${contentType.split(';')[0]};base64,${buffer.toString('base64')}`;
+      return res.json({ dataUrl, mimeType: contentType, provider: 'pollinations-free' });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    console.warn('[proxy] Free image fallback error:', err.message);
+    return res.status(502).json({ error: err.message || 'Falha no provedor gratuito de imagem' });
   }
 });
 

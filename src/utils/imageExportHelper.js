@@ -6,6 +6,12 @@
  */
 
 import { toast } from '../components/ui/Toast';
+import {
+    waitForExportAssets,
+    withHtml2CanvasFontMetricsFix,
+    captureLiveImageMetrics,
+    applyTradingCardCloneFixes,
+} from './html2canvasFix';
 
 /**
  * Exporta qualquer elemento DOM para um arquivo PNG em alta resolução.
@@ -29,35 +35,36 @@ export const exportElementToPng = async (elementOrId, filename = 'card', options
 
     toast('Gerando imagem PNG em alta resolução...');
 
+    rawElement.setAttribute('data-h2c-capture-target', 'true');
     try {
-        // Aguarda carregamento de imagens internas
-        const images = Array.from(rawElement.querySelectorAll('img'));
-        if (images.length > 0) {
-            await Promise.all(images.map(img => {
-                if (img.complete) return Promise.resolve();
-                return new Promise(resolve => {
-                    img.onload = resolve;
-                    img.onerror = resolve;
-                    setTimeout(resolve, 350);
-                });
-            }));
-        }
+        // Aguarda fontes web, decodificação de imagens e estabilidade de layout
+        await waitForExportAssets(rawElement);
 
-        await new Promise(resolve => setTimeout(resolve, 60));
+        const rect = rawElement.getBoundingClientRect();
+        const captureWidth = options.width || Math.round(rect.width) || rawElement.offsetWidth || 320;
+        const captureHeight = options.height || Math.round(rect.height) || rawElement.offsetHeight || 440;
+        const liveImageMetrics = captureLiveImageMetrics(rawElement);
 
         const html2canvas = (await import('html2canvas')).default || (await import('html2canvas'));
 
         // Escala padrão 3x para nitidez 300 DPI cristalina
         const scale = options.scale || 3;
 
-        const canvas = await html2canvas(rawElement, {
-            scale: scale,
-            useCORS: true,
-            logging: false,
-            backgroundColor: options.backgroundColor !== undefined ? options.backgroundColor : null, // transparente por padrão
-            scrollX: 0,
-            scrollY: 0
-        });
+        const canvas = await withHtml2CanvasFontMetricsFix(() =>
+            html2canvas(rawElement, {
+                scale,
+                useCORS: true,
+                logging: false,
+                backgroundColor: options.backgroundColor !== undefined ? options.backgroundColor : null, // transparente por padrão
+                width: captureWidth,
+                height: captureHeight,
+                scrollX: 0,
+                scrollY: 0,
+                onclone: (clonedDoc) => {
+                    applyTradingCardCloneFixes(clonedDoc, rawElement.id, liveImageMetrics);
+                },
+            })
+        );
 
         // Cria o link de download
         const dataUrl = canvas.toDataURL('image/png');
@@ -72,5 +79,7 @@ export const exportElementToPng = async (elementOrId, filename = 'card', options
     } catch (err) {
         console.error('[exportElementToPng] Erro ao salvar PNG:', err);
         toast('Erro ao gerar imagem PNG. Tente novamente.');
+    } finally {
+        rawElement.removeAttribute('data-h2c-capture-target');
     }
 };

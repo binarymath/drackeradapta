@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, RotateCcw, Flame, Volume2, VolumeX, AlertTriangle, Sparkles, Clock, History, Maximize2, Minimize2, Minus, XCircle, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Play, Pause, RotateCcw, Flame, Volume2, VolumeX, AlertTriangle, Sparkles, Clock, History, Maximize2, Minimize2, Minus, XCircle, X, Move, GripHorizontal } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { gameAudio } from '../../utils/gameAudio';
 import { RouletteBackgroundMusic } from './RouletteBackgroundMusic';
@@ -69,7 +70,7 @@ export const RouletteTimerBomb = ({
     const elapsedTime = Math.max(0, duration - timeLeft);
     const activeDisplayTime = timeDisplayType === 'elapsed' ? elapsedTime : timeLeft;
 
-    // Modo de Exibição: 'normal' (como está) | 'minimized' (separado no canto) | 'maximized' (destaque grande)
+    // Modo de Exibição: 'normal' (card acoplado) | 'docked' (barra horizontal fixa) | 'minimized' (flutuante na tela) | 'maximized' (destaque grande)
     const [internalViewMode, setInternalViewMode] = useState(() => {
         try {
             return localStorage.getItem('preferred_roulette_timer_mode') || 'normal';
@@ -88,6 +89,106 @@ export const RouletteTimerBomb = ({
         if (onViewModeChange) {
             onViewModeChange(mode);
         }
+    };
+
+    // Posição do widget minimizado flutuante na tela (cantos rápidos ou arrasto livre)
+    const [floatingCorner, setFloatingCorner] = useState(() => {
+        try {
+            return localStorage.getItem('dracker_timer_floating_corner') || 'bottom-right';
+        } catch (e) {
+            return 'bottom-right';
+        }
+    });
+    const [floatingCustomPos, setFloatingCustomPos] = useState(() => {
+        try {
+            const saved = localStorage.getItem('dracker_timer_floating_custom_pos');
+            return saved ? JSON.parse(saved) : null;
+        } catch (e) {
+            return null;
+        }
+    });
+    const [isDraggingWidget, setIsDraggingWidget] = useState(false);
+    const dragOffsetRef = useRef({ x: 0, y: 0 });
+    const floatingWidgetRef = useRef(null);
+
+    const cycleFloatingCorner = () => {
+        const corners = ['bottom-right', 'bottom-left', 'top-left', 'top-right'];
+        const currentIdx = corners.indexOf(floatingCorner);
+        const nextCorner = corners[(currentIdx + 1) % corners.length];
+        setFloatingCorner(nextCorner);
+        setFloatingCustomPos(null);
+        try {
+            localStorage.setItem('dracker_timer_floating_corner', nextCorner);
+            localStorage.removeItem('dracker_timer_floating_custom_pos');
+        } catch (e) {}
+    };
+
+    const handleWidgetDragStart = (e) => {
+        if (e.target.closest('button') || e.target.closest('input') || e.target.closest('[role="slider"]')) return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        const widgetEl = floatingWidgetRef.current;
+        if (!widgetEl) return;
+        const rect = widgetEl.getBoundingClientRect();
+        dragOffsetRef.current = {
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top
+        };
+        setIsDraggingWidget(true);
+        try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+        } catch (err) {}
+    };
+
+    const handleWidgetDragMove = (e) => {
+        if (!isDraggingWidget) return;
+        const widgetEl = floatingWidgetRef.current;
+        const width = widgetEl ? widgetEl.offsetWidth : 290;
+        const height = widgetEl ? widgetEl.offsetHeight : 160;
+        const maxX = Math.max(8, window.innerWidth - width - 8);
+        const maxY = Math.max(8, window.innerHeight - height - 8);
+        const nextX = Math.max(8, Math.min(maxX, Math.round(e.clientX - dragOffsetRef.current.x)));
+        const nextY = Math.max(8, Math.min(maxY, Math.round(e.clientY - dragOffsetRef.current.y)));
+        const newPos = { x: nextX, y: nextY };
+        setFloatingCustomPos(newPos);
+        setFloatingCorner('custom');
+    };
+
+    const handleWidgetDragEnd = (e) => {
+        if (!isDraggingWidget) return;
+        setIsDraggingWidget(false);
+        try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+        } catch (err) {}
+        if (floatingCustomPos) {
+            try {
+                localStorage.setItem('dracker_timer_floating_corner', 'custom');
+                localStorage.setItem('dracker_timer_floating_custom_pos', JSON.stringify(floatingCustomPos));
+            } catch (err) {}
+        }
+    };
+
+    const getFloatingPositionClasses = () => {
+        if (floatingCorner === 'custom' && floatingCustomPos) return '';
+        switch (floatingCorner) {
+            case 'bottom-left':
+                return 'bottom-5 left-5';
+            case 'top-left':
+                return 'top-20 left-5';
+            case 'top-right':
+                return 'top-20 right-5';
+            case 'bottom-right':
+            default:
+                return 'bottom-5 right-5';
+        }
+    };
+
+    const getFloatingPositionStyle = () => {
+        if (floatingCorner === 'custom' && floatingCustomPos && typeof window !== 'undefined') {
+            const safeX = Math.max(8, Math.min(window.innerWidth - 280, floatingCustomPos.x));
+            const safeY = Math.max(8, Math.min(window.innerHeight - 150, floatingCustomPos.y));
+            return { left: `${safeX}px`, top: `${safeY}px` };
+        }
+        return {};
     };
 
     const intervalRef = useRef(null);
@@ -377,210 +478,11 @@ export const RouletteTimerBomb = ({
     };
 
     // =========================================================================
-    // MODO 1: MINIMIZADO (BARRA ACOPLADA OU WIDGET FLUTUANTE)
+    // MODO 0: BARRA HORIZONTAL FIXA NO TOPO (APENAS QUANDO ACOPLADO EM MODO BARRA)
     // =========================================================================
-    if (viewMode === 'minimized') {
-        if (isDocked) {
-            return (
-                <div className="w-full relative select-none animate-in fade-in duration-200">
-                    {/* Clarão Cegante de Detonação */}
-                    {showFlash && (
-                        <div className="fixed inset-0 z-50 rounded-3xl bg-gradient-to-r from-orange-400 via-white to-red-500 animate-explosion-flash pointer-events-none mix-blend-screen" />
-                    )}
-
-                    {/* Ondas de Choque Concêntricas */}
-                    {isExploded && (
-                        <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-20 overflow-hidden">
-                            <div className="w-32 h-32 rounded-full border-4 border-red-500 shadow-[0_0_35px_#ef4444] animate-shockwave-ring" />
-                            <div className="w-32 h-32 rounded-full border-4 border-orange-400 shadow-[0_0_25px_#f97316] animate-shockwave-ring" style={{ animationDelay: '0.15s' }} />
-                        </div>
-                    )}
-
-                    <div className={`w-full rounded-2xl sm:rounded-3xl border-2 p-3 sm:p-4 backdrop-blur-xl shadow-xl transition-all duration-300 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 text-white overflow-hidden relative ${
-                        isExploded 
-                            ? 'bg-red-950/95 border-red-500 shadow-[0_0_35px_rgba(239,68,68,0.7)] animate-violent-shake' 
-                            : isCritical
-                                ? 'bg-slate-950/95 border-red-500 shadow-[0_0_25px_rgba(239,68,68,0.5)] animate-pulse'
-                                : 'bg-slate-900 border-amber-400/90 shadow-2xl'
-                    }`}>
-                        {/* Linha Fina de Pavio na Borda Inferior */}
-                        <div className="absolute bottom-0 inset-x-0 h-1 bg-slate-950/60 overflow-hidden">
-                            <div 
-                                className={`h-full transition-all duration-300 ${
-                                    isExploded ? 'bg-red-600' : isCritical ? 'bg-red-500 shadow-[0_0_8px_#ef4444]' : isRunning ? 'bg-amber-400 shadow-[0_0_6px_#f59e0b]' : 'bg-slate-700'
-                                }`}
-                                style={{ width: `${progressPercent}%` }}
-                            />
-                        </div>
-
-                        {/* Bloco 1: Título e Status */}
-                        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-                            <span className="text-2xl select-none shrink-0">{isExploded ? '💥' : '💣'}</span>
-                            <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-xs sm:text-sm font-black text-amber-400 tracking-wide">
-                                        Cronômetro Oficial do Sistema
-                                    </span>
-                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shrink-0 ${
-                                        isExploded 
-                                            ? 'bg-red-500/20 text-red-300 border-red-500/40 animate-pulse' 
-                                            : isRunning 
-                                                ? (isCritical ? 'bg-red-500/20 text-red-300 border-red-500/50 animate-pulse' : 'bg-amber-500/20 text-amber-300 border-amber-500/40') 
-                                                : 'bg-slate-800 text-slate-400 border-slate-700'
-                                    }`}>
-                                        <span className={`w-1.5 h-1.5 rounded-full ${
-                                            isExploded ? 'bg-red-500 animate-ping' : isCritical ? 'bg-red-500 animate-ping' : isRunning ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
-                                        }`} />
-                                        {isExploded ? 'Explodiu!' : isRunning ? (isCritical ? 'Vai Explodir!' : 'Pavio Aceso 🔥') : 'Standby'}
-                                    </span>
-                                </div>
-                                <span className="text-[11px] text-slate-400 font-medium hidden sm:inline truncate block">
-                                    Controle o tempo de resolução dos desafios da turma
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Bloco 2: Recursos Principais Centrais (Tempo, Play/Pause, Reset, Presets, Detonar, Som) */}
-                        <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-start lg:justify-center">
-                            {/* Display do Relógio */}
-                            <div className="flex items-center gap-1.5 bg-black/50 px-2.5 py-1 rounded-xl border border-white/10">
-                                <button
-                                    type="button"
-                                    onClick={toggleTimeFormat}
-                                    title="Clique para alternar entre MM:SS e apenas Segundos"
-                                    className={`font-mono font-black text-2xl sm:text-3xl tracking-widest tabular-nums cursor-pointer hover:opacity-90 transition-all select-none ${
-                                        isExploded 
-                                            ? 'text-red-500 animate-pulse drop-shadow-[0_0_12px_#ef4444]' 
-                                            : isCritical
-                                                ? 'text-red-500 animate-pulse drop-shadow-[0_0_12px_#ef4444]'
-                                                : isRunning
-                                                    ? 'text-cyan-400 drop-shadow-[0_0_8px_rgba(6,182,212,0.7)]'
-                                                    : 'text-blue-400'
-                                    }`}
-                                >
-                                    {renderTime(activeDisplayTime)}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={toggleTimeDisplayType}
-                                    className="text-[9px] font-mono font-bold text-slate-400 hover:text-cyan-300 p-0.5 cursor-pointer select-none leading-none bg-slate-800/80 rounded px-1"
-                                    title={timeDisplayType === 'elapsed' ? "Tempo decorrido (clique para tempo restante)" : "Tempo restante (clique para tempo decorrido)"}
-                                >
-                                    {timeDisplayType === 'elapsed' ? 'DEC' : 'REST'}
-                                </button>
-                            </div>
-
-                            {/* Botão Play / Pause / Iniciar */}
-                            <button
-                                type="button"
-                                onClick={handleTogglePlay}
-                                className={`py-1.5 px-3 sm:px-3.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-md ${
-                                    isExploded
-                                        ? 'bg-red-600 hover:bg-red-500 text-white shadow-red-600/30'
-                                        : isRunning
-                                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/30'
-                                            : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/30'
-                                }`}
-                            >
-                                {isExploded ? <RotateCcw className="w-3.5 h-3.5" /> : isRunning ? <Pause className="w-3.5 h-3.5 fill-slate-950" /> : <Play className="w-3.5 h-3.5 fill-slate-950" />}
-                                <span>{isExploded ? 'Reset' : isRunning ? 'Pausar' : 'Iniciar'}</span>
-                            </button>
-
-                            {/* Botão Resetar Tempo */}
-                            {!isExploded && (
-                                <button
-                                    type="button"
-                                    onClick={handleReset}
-                                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-all cursor-pointer shadow-xs"
-                                    title="Reiniciar tempo configurado"
-                                >
-                                    <RotateCcw className="w-3.5 h-3.5" />
-                                </button>
-                            )}
-
-                            {/* Presets Rápidos de Duração */}
-                            <div className="flex items-center gap-1 bg-black/50 border border-white/10 p-1 rounded-xl">
-                                {[15, 30, 60, 120].map((sec) => (
-                                    <button
-                                        key={sec}
-                                        type="button"
-                                        onClick={() => handleSelectDuration(sec)}
-                                        className={`px-2 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                                            duration === sec && !isExploded
-                                                ? 'bg-amber-500 text-slate-950 shadow-xs'
-                                                : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                                        }`}
-                                        title={`Definir ${formatTimeDetailed(sec)}`}
-                                    >
-                                        {sec < 60 ? `${sec}s` : `${sec / 60}m`}
-                                    </button>
-                                ))}
-                            </div>
-
-                            {/* Detonar Manual */}
-                            {!isExploded && (
-                                <button
-                                    type="button"
-                                    onClick={handleManualExplode}
-                                    className="p-1.5 px-2 rounded-xl bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-red-300 transition-all cursor-pointer shadow-xs text-xs font-bold flex items-center gap-1"
-                                    title="Detonar bomba imediatamente (Não soube responder / Tempo esgotado)"
-                                >
-                                    <span>💥</span>
-                                </button>
-                            )}
-
-                            {/* Música de Fundo */}
-                            <RouletteBackgroundMusic 
-                                isExploded={isExploded} 
-                                onSyncRequest={handleSyncMusicDuration} 
-                                timerIsRunning={isRunning} 
-                                restartTrackTrigger={restartCounter} 
-                                seekTarget={musicSeekTarget}
-                                isDragging={isDraggingFuse}
-                            />
-
-                            {/* Som Mudo / Ativo */}
-                            <button
-                                type="button"
-                                onClick={() => setSoundEnabled(prev => !prev)}
-                                className={`p-2 rounded-xl border transition-colors cursor-pointer ${
-                                    soundEnabled ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-800 border-slate-700 text-slate-500'
-                                }`}
-                                title={soundEnabled ? "Silenciar efeitos sonoros" : "Ativar efeitos sonoros"}
-                            >
-                                {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                            </button>
-                        </div>
-
-                        {/* Bloco 3: Expandir e Fechar */}
-                        <div className="flex items-center gap-1.5 shrink-0 justify-end">
-                            <button
-                                type="button"
-                                onClick={() => changeViewMode('normal')}
-                                className="text-xs font-bold text-slate-200 hover:text-white px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl cursor-pointer border border-slate-700 flex items-center gap-1.5 shadow-xs transition-colors"
-                                title="Expandir painel completo do cronômetro"
-                            >
-                                <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
-                                <span>Expandir</span>
-                            </button>
-                            {onClose && (
-                                <button
-                                    type="button"
-                                    onClick={onClose}
-                                    className="text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
-                                    title="Ocultar cronômetro"
-                                >
-                                    <XCircle className="w-5 h-5" />
-                                </button>
-                            )}
-                        </div>
-                    </div>
-                </div>
-            );
-        }
-
+    if (viewMode === 'docked' && isDocked) {
         return (
-            <div className="fixed bottom-5 right-5 z-[70] select-none animate-in slide-in-from-bottom-5 duration-300">
+            <div className="w-full relative select-none animate-in fade-in duration-200">
                 {/* Clarão Cegante de Detonação */}
                 {showFlash && (
                     <div className="fixed inset-0 z-50 rounded-3xl bg-gradient-to-r from-orange-400 via-white to-red-500 animate-explosion-flash pointer-events-none mix-blend-screen" />
@@ -594,19 +496,242 @@ export const RouletteTimerBomb = ({
                     </div>
                 )}
 
-                <div className={`rounded-2xl border-2 p-3.5 backdrop-blur-xl shadow-2xl transition-all duration-300 flex flex-col gap-2.5 w-64 sm:w-72 ${
+                <div className={`w-full rounded-2xl sm:rounded-3xl border-2 p-3 sm:p-4 backdrop-blur-xl shadow-xl transition-all duration-300 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 text-white overflow-hidden relative ${
+                    isExploded 
+                        ? 'bg-red-950/95 border-red-500 shadow-[0_0_35px_rgba(239,68,68,0.7)] animate-violent-shake' 
+                        : isCritical
+                            ? 'bg-slate-950/95 border-red-500 shadow-[0_0_25px_rgba(239,68,68,0.5)] animate-pulse'
+                            : 'bg-slate-900 border-amber-400/90 shadow-2xl'
+                }`}>
+                    {/* Linha Fina de Pavio na Borda Inferior */}
+                    <div className="absolute bottom-0 inset-x-0 h-1 bg-slate-950/60 overflow-hidden">
+                        <div 
+                            className={`h-full transition-all duration-300 ${
+                                isExploded ? 'bg-red-600' : isCritical ? 'bg-red-500 shadow-[0_0_8px_#ef4444]' : isRunning ? 'bg-amber-400 shadow-[0_0_6px_#f59e0b]' : 'bg-slate-700'
+                            }`}
+                            style={{ width: `${progressPercent}%` }}
+                        />
+                    </div>
+
+                    {/* Bloco 1: Título e Status */}
+                    <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+                        <span className="text-2xl select-none shrink-0">{isExploded ? '💥' : '💣'}</span>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs sm:text-sm font-black text-amber-400 tracking-wide">
+                                    Cronômetro Oficial do Sistema
+                                </span>
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border shrink-0 ${
+                                    isExploded 
+                                        ? 'bg-red-500/20 text-red-300 border-red-500/40 animate-pulse' 
+                                        : isRunning 
+                                            ? (isCritical ? 'bg-red-500/20 text-red-300 border-red-500/50 animate-pulse' : 'bg-amber-500/20 text-amber-300 border-amber-500/40') 
+                                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full ${
+                                        isExploded ? 'bg-red-500 animate-ping' : isCritical ? 'bg-red-500 animate-ping' : isRunning ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                                    }`} />
+                                    {isExploded ? 'Explodiu!' : isRunning ? (isCritical ? 'Vai Explodir!' : 'Pavio Aceso 🔥') : 'Standby'}
+                                </span>
+                            </div>
+                            <span className="text-[11px] text-slate-400 font-medium hidden sm:inline truncate block">
+                                Controle o tempo de resolução dos desafios da turma
+                            </span>
+                        </div>
+                    </div>
+
+                    {/* Bloco 2: Recursos Principais Centrais (Tempo, Play/Pause, Reset, Presets, Detonar, Som) */}
+                    <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-start lg:justify-center">
+                        {/* Display do Relógio */}
+                        <div className="flex items-center gap-1.5 bg-black/50 px-2.5 py-1 rounded-xl border border-white/10">
+                            <button
+                                type="button"
+                                onClick={toggleTimeFormat}
+                                title="Clique para alternar entre MM:SS e apenas Segundos"
+                                className={`font-mono font-black text-2xl sm:text-3xl tracking-widest tabular-nums cursor-pointer hover:opacity-90 transition-all select-none ${
+                                    isExploded 
+                                        ? 'text-red-500 animate-pulse drop-shadow-[0_0_12px_#ef4444]' 
+                                        : isCritical
+                                            ? 'text-red-500 animate-pulse drop-shadow-[0_0_12px_#ef4444]'
+                                            : isRunning
+                                                ? 'text-cyan-400 drop-shadow-[0_0_8px_rgba(6,182,212,0.7)]'
+                                                : 'text-blue-400'
+                                }`}
+                            >
+                                {renderTime(activeDisplayTime)}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={toggleTimeDisplayType}
+                                className="text-[9px] font-mono font-bold text-slate-400 hover:text-cyan-300 p-0.5 cursor-pointer select-none leading-none bg-slate-800/80 rounded px-1"
+                                title={timeDisplayType === 'elapsed' ? "Tempo decorrido (clique para tempo restante)" : "Tempo restante (clique para tempo decorrido)"}
+                            >
+                                {timeDisplayType === 'elapsed' ? 'DEC' : 'REST'}
+                            </button>
+                        </div>
+
+                        {/* Botão Play / Pause / Iniciar */}
+                        <button
+                            type="button"
+                            onClick={handleTogglePlay}
+                            className={`py-1.5 px-3 sm:px-3.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-md ${
+                                isExploded
+                                    ? 'bg-red-600 hover:bg-red-500 text-white shadow-red-600/30'
+                                    : isRunning
+                                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/30'
+                                        : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/30'
+                            }`}
+                        >
+                            {isExploded ? <RotateCcw className="w-3.5 h-3.5" /> : isRunning ? <Pause className="w-3.5 h-3.5 fill-slate-950" /> : <Play className="w-3.5 h-3.5 fill-slate-950" />}
+                            <span>{isExploded ? 'Reset' : isRunning ? 'Pausar' : 'Iniciar'}</span>
+                        </button>
+
+                        {/* Botão Resetar Tempo */}
+                        {!isExploded && (
+                            <button
+                                type="button"
+                                onClick={handleReset}
+                                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-all cursor-pointer shadow-xs"
+                                title="Reiniciar tempo configurado"
+                            >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+
+                        {/* Presets Rápidos de Duração */}
+                        <div className="flex items-center gap-1 bg-black/50 border border-white/10 p-1 rounded-xl">
+                            {[15, 30, 60, 120].map((sec) => (
+                                <button
+                                    key={sec}
+                                    type="button"
+                                    onClick={() => handleSelectDuration(sec)}
+                                    className={`px-2 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                        duration === sec && !isExploded
+                                            ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                    }`}
+                                    title={`Definir ${formatTimeDetailed(sec)}`}
+                                >
+                                    {sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Detonar Manual */}
+                        {!isExploded && (
+                            <button
+                                type="button"
+                                onClick={handleManualExplode}
+                                className="p-1.5 px-2 rounded-xl bg-red-950/70 hover:bg-red-900 border border-red-500/40 text-red-300 transition-all cursor-pointer shadow-xs text-xs font-bold flex items-center gap-1"
+                                title="Detonar bomba imediatamente (Não soube responder / Tempo esgotado)"
+                            >
+                                <span>💥</span>
+                            </button>
+                        )}
+
+                        {/* Música de Fundo */}
+                        <RouletteBackgroundMusic 
+                            isExploded={isExploded} 
+                            onSyncRequest={handleSyncMusicDuration} 
+                            timerIsRunning={isRunning} 
+                            restartTrackTrigger={restartCounter} 
+                            seekTarget={musicSeekTarget}
+                            isDragging={isDraggingFuse}
+                        />
+
+                        {/* Som Mudo / Ativo */}
+                        <button
+                            type="button"
+                            onClick={() => setSoundEnabled(prev => !prev)}
+                            className={`p-2 rounded-xl border transition-colors cursor-pointer ${
+                                soundEnabled ? 'bg-amber-500/20 border-amber-500/40 text-amber-300' : 'bg-slate-800 border-slate-700 text-slate-500'
+                            }`}
+                            title={soundEnabled ? "Silenciar efeitos sonoros" : "Ativar efeitos sonoros"}
+                        >
+                            {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                        </button>
+                    </div>
+
+                    {/* Bloco 3: Flutuar na Tela, Expandir e Fechar */}
+                    <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                        <button
+                            type="button"
+                            onClick={() => changeViewMode('minimized')}
+                            className="text-xs font-bold text-amber-950 bg-amber-400 hover:bg-amber-300 px-3 py-1.5 rounded-xl cursor-pointer border border-amber-300 flex items-center gap-1.5 shadow-xs transition-colors"
+                            title="Sair do lugar fixo e deixar minimizado flutuante na tela (sempre visível)"
+                        >
+                            <Minus className="w-3.5 h-3.5" />
+                            <span>Minimizar Flutuante</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => changeViewMode('normal')}
+                            className="text-xs font-bold text-slate-200 hover:text-white px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-xl cursor-pointer border border-slate-700 flex items-center gap-1.5 shadow-xs transition-colors"
+                            title="Expandir painel completo do cronômetro"
+                        >
+                            <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Expandir</span>
+                        </button>
+                        {onClose && (
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
+                                title="Ocultar cronômetro"
+                            >
+                                <XCircle className="w-5 h-5" />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            </div>
+        );
+    }
+
+    // =========================================================================
+    // MODO 1: MINIMIZADO FLUTUANTE NA TELA (SEMPRE VISÍVEL E REPOSICIONÁVEL)
+    // =========================================================================
+    if (viewMode === 'minimized') {
+        const floatingContent = (
+            <div 
+                ref={floatingWidgetRef}
+                style={getFloatingPositionStyle()}
+                className={`fixed ${getFloatingPositionClasses()} z-[90] select-none animate-in fade-in duration-200 no-print`}
+            >
+                {/* Clarão Cegante de Detonação */}
+                {showFlash && (
+                    <div className="fixed inset-0 z-50 rounded-3xl bg-gradient-to-r from-orange-400 via-white to-red-500 animate-explosion-flash pointer-events-none mix-blend-screen" />
+                )}
+
+                {/* Ondas de Choque Concêntricas */}
+                {isExploded && (
+                    <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-20 overflow-hidden">
+                        <div className="w-32 h-32 rounded-full border-4 border-red-500 shadow-[0_0_35px_#ef4444] animate-shockwave-ring" />
+                        <div className="w-32 h-32 rounded-full border-4 border-orange-400 shadow-[0_0_25px_#f97316] animate-shockwave-ring" style={{ animationDelay: '0.15s' }} />
+                    </div>
+                )}
+
+                <div className={`rounded-2xl border-2 p-3 sm:p-3.5 backdrop-blur-xl shadow-2xl transition-colors duration-300 flex flex-col gap-2.5 w-72 sm:w-80 ${
                     isExploded 
                         ? 'bg-red-950/95 border-red-500 shadow-[0_0_50px_rgba(239,68,68,0.8)] animate-violent-shake text-white'
                         : isCritical
                             ? 'bg-slate-950/95 border-red-500 shadow-[0_0_30px_rgba(239,68,68,0.5)] animate-pulse'
-                            : 'bg-slate-950/95 border-amber-500/50 shadow-[0_15px_35px_rgba(0,0,0,0.8)]'
+                            : 'bg-slate-950/95 border-amber-500/60 shadow-[0_15px_35px_rgba(0,0,0,0.85)]'
                 }`}>
-                    {/* Header: Status + Controles de Janela */}
-                    <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                    {/* Header Arrastável: Status + Controles de Posição e Janela */}
+                    <div 
+                        onPointerDown={handleWidgetDragStart}
+                        onPointerMove={handleWidgetDragMove}
+                        onPointerUp={handleWidgetDragEnd}
+                        onPointerCancel={handleWidgetDragEnd}
+                        className="flex items-center justify-between gap-1.5 border-b border-white/10 pb-2 cursor-move touch-none"
+                        title="Arraste para mover o cronômetro para qualquer lugar da tela"
+                    >
+                        <div className="flex items-center gap-1 min-w-0">
+                            <GripHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span className="text-base">{isExploded ? '💥' : '💣'}</span>
-                            <span className="text-[11px] font-black uppercase tracking-wider text-amber-300 truncate">
-                                {isExploded ? 'EXPLODIU!' : isRunning ? (isCritical ? 'VAI EXPLODIR!' : 'PAVIO ACESO') : 'STANDBY'}
+                            <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 truncate">
+                                {isExploded ? 'EXPLODIU!' : isRunning ? (isCritical ? 'VAI EXPLODIR!' : 'ATIVO') : 'CRONÔMETRO'}
                             </span>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
@@ -620,12 +745,20 @@ export const RouletteTimerBomb = ({
                             />
                             <button
                                 type="button"
-                                onClick={() => changeViewMode('normal')}
-                                className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-2xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs"
-                                title="Acoplar ao lado direito do card (mesma altura)"
+                                onClick={cycleFloatingCorner}
+                                className="p-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300 transition-all cursor-pointer"
+                                title="Mudar de canto na tela (ou arraste pela barra superior)"
+                            >
+                                <Move className="w-3 h-3" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => changeViewMode(isDocked ? 'docked' : 'normal')}
+                                className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1 shadow-2xs"
+                                title={isDocked ? "Voltar para o lugar fixo no topo do RPG" : "Acoplar ao lado direito do card"}
                             >
                                 <Minimize2 className="w-3 h-3" />
-                                <span>Acoplar</span>
+                                <span>{isDocked ? 'Fixar' : 'Acoplar'}</span>
                             </button>
                             <button
                                 type="button"
@@ -645,12 +778,22 @@ export const RouletteTimerBomb = ({
                             >
                                 {soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
                             </button>
+                            {onClose && (
+                                <button
+                                    type="button"
+                                    onClick={onClose}
+                                    className="p-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-red-950/80 text-slate-400 hover:text-red-300 transition-colors cursor-pointer"
+                                    title="Fechar cronômetro"
+                                >
+                                    <X className="w-3 h-3" />
+                                </button>
+                            )}
                         </div>
                     </div>
 
                     {/* Clock & Action row */}
-                    <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
                             <button
                                 type="button"
                                 onClick={toggleTimeFormat}
@@ -693,7 +836,7 @@ export const RouletteTimerBomb = ({
                                     type="button"
                                     onClick={toggleTimeDisplayType}
                                     title={timeDisplayType === 'elapsed' ? "Porcentagem decorrida (clique para ver restante)" : "Porcentagem restante (clique para ver decorrida)"}
-                                    className={`font-mono font-black text-base sm:text-lg cursor-pointer hover:opacity-80 transition-opacity select-none ${
+                                    className={`font-mono font-black text-sm sm:text-base cursor-pointer hover:opacity-80 transition-opacity select-none ${
                                         isCritical ? 'text-red-400' : isRunning ? 'text-amber-400' : 'text-slate-400'
                                     }`}
                                 >
@@ -702,11 +845,11 @@ export const RouletteTimerBomb = ({
                             )}
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                             <button
                                 type="button"
                                 onClick={handleTogglePlay}
-                                className={`py-1.5 px-3 rounded-xl font-black text-xs flex items-center gap-1 transition-all active:scale-95 cursor-pointer shadow-sm ${
+                                className={`py-1.5 px-2.5 rounded-xl font-black text-xs flex items-center gap-1 transition-all active:scale-95 cursor-pointer shadow-sm ${
                                     isExploded
                                         ? 'bg-red-600 hover:bg-red-500 text-white'
                                         : isRunning
@@ -740,6 +883,25 @@ export const RouletteTimerBomb = ({
                                 </button>
                             )}
                         </div>
+                    </div>
+
+                    {/* Presets rápidos de tempo no widget flutuante */}
+                    <div className="flex items-center justify-between gap-1 bg-slate-900/80 border border-white/5 px-1.5 py-1 rounded-xl">
+                        {[15, 30, 60, 120, 180].map((sec) => (
+                            <button
+                                key={sec}
+                                type="button"
+                                onClick={() => handleSelectDuration(sec)}
+                                className={`flex-1 py-0.5 rounded-lg text-[10px] font-mono font-bold transition-all cursor-pointer ${
+                                    duration === sec && !isExploded
+                                        ? 'bg-amber-400 text-slate-950 font-black shadow-2xs'
+                                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                }`}
+                                title={`Definir ${formatTimeDetailed(sec)}`}
+                            >
+                                {sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                            </button>
+                        ))}
                     </div>
 
                     {/* Progress bar / Scrubber */}
@@ -784,6 +946,8 @@ export const RouletteTimerBomb = ({
                 </div>
             </div>
         );
+
+        return typeof document !== 'undefined' ? createPortal(floatingContent, document.body) : floatingContent;
     }
 
     // =========================================================================
@@ -1232,14 +1396,32 @@ export const RouletteTimerBomb = ({
                             seekTarget={musicSeekTarget}
                             isDragging={isDraggingFuse}
                         />
-                        {/* Botão Minimizar no Canto */}
+                        {/* Botão Barra Compacta no Topo (apenas no RPG / isDocked) */}
+                        {isDocked && (
+                            <button
+                                type="button"
+                                onClick={() => changeViewMode('docked')}
+                                className="px-2 py-1 sm:py-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] sm:text-xs font-bold transition-all cursor-pointer shadow-2xs flex items-center gap-1"
+                                title="Compactar em barra horizontal no topo"
+                            >
+                                <Minimize2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Barra Fixa</span>
+                            </button>
+                        )}
+
+                        {/* Botão Minimizar Flutuante no Canto da Tela */}
                         <button
                             type="button"
                             onClick={() => changeViewMode('minimized')}
-                            className="p-1 sm:p-1.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white transition-all cursor-pointer shadow-2xs"
-                            title="Desacoplar e minimizar no canto da tela"
+                            className={`px-2 py-1 sm:py-1.5 rounded-xl border transition-all cursor-pointer shadow-2xs flex items-center gap-1 text-[10px] sm:text-xs font-bold ${
+                                isDocked
+                                    ? 'border-amber-400/60 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300'
+                                    : 'border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                            title="Sair do lugar fixo e minimizar flutuante na tela (sempre visível)"
                         >
                             <Minus className="w-3.5 h-3.5" />
+                            {isDocked && <span>Minimizar Flutuante</span>}
                         </button>
 
                         {/* Botão Maximizar */}

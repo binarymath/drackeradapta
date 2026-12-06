@@ -111,6 +111,7 @@ Retorne APENAS um array JSON com exatamente ${targetCount} objetos no formato ex
 
             const text = await geminiService.generateText(prompt, {
                 model: selectedModel,
+                taskType: 'domino',
                 maxOutputTokens: 8000,
                 temperature: 0.5,
                 responseMimeType: "application/json"

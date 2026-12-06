@@ -79,7 +79,7 @@ export async function generateDrackerActivity({ topic, lessonDetails, difficulty
   const prompt = buildDrackerPrompt(topic, lessonDetails, levelLabel);
   const raw = await geminiService.generateText(prompt, {
     model,
-    fallbackModel: null,
+    taskType: 'dracker_activity',
     maxOutputTokens: 4000,
     temperature: 0.75,
   });

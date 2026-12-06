@@ -276,7 +276,8 @@ export const ActivityProvider = ({ children }) => {
     }, [tabs, activeTabId, activityType]);
 
     // --- ACTIONS ---
-    const addActivityTab = (activityData) => {
+    const addActivityTab = (activityData, options = {}) => {
+        const { activate = true } = options;
         const timestamp = Date.now();
         const tabId = timestamp.toString();
 
@@ -315,7 +316,10 @@ export const ActivityProvider = ({ children }) => {
             };
             return [...prev, newTab];
         });
-        setActiveTabId(tabId);
+        if (activate) {
+            setActiveTabId(tabId);
+        }
+        return tabId;
     };
 
     const renameTab = (id, newTitle) => {

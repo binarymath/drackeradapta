@@ -49,35 +49,57 @@ export const TradingCard = ({ data, noHoverScale = false, isPrint = false }) => 
 
     return (
         <div 
-            className={`w-[320px] h-[440px] rounded-2xl border-[8px] p-2 flex flex-col relative box-border ${
+            className={`tc-card w-[320px] h-[440px] rounded-2xl border-[8px] p-2 flex flex-col relative box-border overflow-hidden ${
                 isPrint ? 'shadow-none' : (noHoverScale ? 'shadow-xl' : 'shadow-xl transform transition-transform hover:scale-105')
             } print:shadow-none print:transform-none select-none`} 
             style={{ backgroundColor: cardBgColor, borderColor: outerBorderColor }}
         >
             {/* Card Background Layer */}
-            <div className="absolute inset-0 rounded-xl m-1 opacity-95 border-[6px]" style={{ backgroundColor: innerBgColor, borderColor: innerBorderColor, backgroundImage: 'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.2) 0%, transparent 100%)' }}></div>
+            <div className="absolute inset-0 rounded-xl m-1 opacity-95 border-[6px] box-border" style={{ backgroundColor: innerBgColor, borderColor: innerBorderColor, backgroundImage: 'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.2) 0%, transparent 100%)' }}></div>
             
             {/* Content Container */}
-            <div className="relative z-10 flex flex-col h-full px-1 pt-1.5 pb-1 box-border justify-between" style={{ color: textColor, fontFamily: fontFamily }}>
+            <div className="relative z-10 flex flex-col h-full px-1.5 pt-2 pb-1.5 box-border justify-between" style={{ color: textColor, fontFamily: fontFamily }}>
                 {/* Header */}
-                <div className="flex justify-between items-center mb-1 px-1 relative min-h-[30px] shrink-0">
+                <div className="tc-header flex justify-between items-center mb-1.5 px-1 relative min-h-[32px] shrink-0">
                     <h2 
-                        className="font-black tracking-tight uppercase flex-1" 
+                        className="tc-title font-black tracking-tight uppercase flex-1 m-0" 
                         style={{ 
                             fontSize: `${titleSize}px`, 
                             color: titleColor, 
                             textShadow: '1px 1px 0px rgba(255,255,255,0.4)', 
-                            lineHeight: 1.22, 
+                            lineHeight: 1.18, 
                             textAlign: titleAlign,
-                            paddingTop: '2px',
-                            paddingBottom: '1px'
+                            paddingTop: '1px',
+                            paddingBottom: '1px',
+                            wordBreak: 'break-word'
                         }}
                     >
                         {title}
                     </h2>
                     {!hideHp && (
-                        <div className="flex items-center gap-1 font-bold drop-shadow-md px-2 py-0.5 rounded-full border shrink-0 ml-2" style={{ fontSize: `${hpSize || 16}px`, backgroundColor: hpBgColor, borderColor: innerBorderColor, color: hpTextColor }}>
-                            <span className="opacity-80" style={{ color: textColor, fontSize: `${Math.max(8, Math.round((hpSize || 16) * 0.55))}px` }}>HP</span> {hp}
+                        <div
+                            className={`tc-hp-badge inline-flex items-center justify-center gap-1 font-bold rounded-full border shrink-0 ml-2 ${isPrint ? '' : 'shadow-sm'}`}
+                            style={{
+                                fontSize: `${hpSize || 16}px`,
+                                lineHeight: 1,
+                                padding: '4px 9px',
+                                backgroundColor: hpBgColor,
+                                borderColor: innerBorderColor,
+                                color: hpTextColor
+                            }}
+                        >
+                            <span
+                                className="opacity-80"
+                                style={{
+                                    color: textColor,
+                                    fontSize: `${Math.max(8, Math.round((hpSize || 16) * 0.55))}px`,
+                                    lineHeight: 1,
+                                    display: 'inline-block'
+                                }}
+                            >
+                                HP
+                            </span>
+                            <span style={{ lineHeight: 1, display: 'inline-block' }}>{hp}</span>
                         </div>
                     )}
                 </div>
@@ -85,7 +107,7 @@ export const TradingCard = ({ data, noHoverScale = false, isPrint = false }) => 
                 {/* Image */}
                 {!data?.hideImage && (
                     <div 
-                        className="w-full bg-white border-4 rounded-sm shadow-inner mb-1.5 overflow-hidden flex items-center justify-center relative shrink-0 transition-all duration-150" 
+                        className={`tc-image-frame w-full bg-white border-4 rounded-sm mb-1.5 overflow-hidden flex items-center justify-center relative shrink-0 ${isPrint ? '' : 'shadow-inner transition-all duration-150'}`} 
                         style={{ 
                             height: `${imageHeight || 160}px`, 
                             borderColor: innerBorderColor,
@@ -97,7 +119,8 @@ export const TradingCard = ({ data, noHoverScale = false, isPrint = false }) => 
                                 src={finalImageUrl} 
                                 alt={title} 
                                 crossOrigin="anonymous"
-                                className={`w-full h-full ${
+                                data-image-fit={imageFit || 'cover'}
+                                className={`w-full h-full block ${
                                     imageFit === 'contain' ? 'object-contain bg-slate-900/5' :
                                     imageFit === 'fill' ? 'object-fill' :
                                     'object-cover'
@@ -115,16 +138,16 @@ export const TradingCard = ({ data, noHoverScale = false, isPrint = false }) => 
                 )}
 
                 {/* Skills */}
-                <div className={`flex-1 flex flex-col gap-1 px-1 justify-start my-1 ${isPrint ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
+                <div className={`tc-skills flex-1 flex flex-col gap-1 px-1 justify-start my-1 ${isPrint ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden custom-scrollbar'}`}>
                     {displaySkills.map((skill, index) => {
                         if (!skill.name && !skill.desc && !skill.val) return null;
                         return (
                             <div key={index} className="flex flex-col border-b border-black/10 pb-0.5 last:border-0" style={{ borderColor: innerBorderColor }}>
-                                <div className="flex justify-between items-center">
-                                    <span className="font-bold flex items-center leading-tight" style={{ fontSize: `${skillNameSize}px` }}>
+                                <div className="flex justify-between items-center gap-1">
+                                    <span className="font-bold leading-tight" style={{ fontSize: `${skillNameSize}px` }}>
                                         {skill.name}
                                     </span>
-                                    <span className="font-bold ml-1 shrink-0" style={{ fontSize: `${skillValSize}px` }}>{skill.val}</span>
+                                    <span className="font-bold ml-1 shrink-0 leading-tight" style={{ fontSize: `${skillValSize}px` }}>{skill.val}</span>
                                 </div>
                                 {skill.desc && (
                                     <span className="leading-snug opacity-90 italic mt-0.5 mb-0.5 block whitespace-pre-wrap px-0.5" style={{ color: textColor, fontSize: `${skillDescSize}px`, textAlign: skillDescAlign }}>{skill.desc}</span>
@@ -135,7 +158,16 @@ export const TradingCard = ({ data, noHoverScale = false, isPrint = false }) => 
                 </div>
 
                 {/* Flavor Text / Footer */}
-                <div className="mt-auto border-t py-1.5 px-2 rounded italic leading-normal min-h-[38px] flex items-center shadow-inner shrink-0" style={{ backgroundColor: footerColor, borderColor: innerBorderColor, color: textColor, fontSize: `${footerDescSize}px` }}>
+                <div
+                    className={`tc-footer mt-auto border-t py-1.5 px-2.5 rounded italic min-h-[38px] flex items-center shrink-0 ${isPrint ? '' : 'shadow-inner'}`}
+                    style={{
+                        backgroundColor: footerColor,
+                        borderColor: innerBorderColor,
+                        color: textColor,
+                        fontSize: `${footerDescSize}px`,
+                        lineHeight: 1.35
+                    }}
+                >
                     <div className="w-full whitespace-pre-wrap" style={{ textAlign: footerDescAlign }}>{description}</div>
                 </div>
             </div>

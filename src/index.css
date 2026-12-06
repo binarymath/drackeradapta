@@ -337,6 +337,14 @@ code {
   }
 }
 
+/* Corrige bug do html2canvas 1.4.x + Tailwind Preflight (img { display: block }):
+   mantém inline o <img> 1x1 criado em document.body pelo FontMetrics do html2canvas,
+   evitando deslocamento vertical de textos em exportações PNG e PDF. */
+body > div:not(#root) > img {
+  display: inline !important;
+  vertical-align: baseline !important;
+}
+
 /* --- PDF Capture Styles (html2pdf) --- */
 /* Force layout state during capture without relying on @media print */
 

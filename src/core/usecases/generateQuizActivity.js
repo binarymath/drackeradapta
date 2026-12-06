@@ -44,7 +44,7 @@ export async function generateQuizActivity({
   try {
     text = await geminiService.generateText(prompt, {
       model,
-      fallbackModel: null,
+      taskType: 'quiz',
       maxOutputTokens: maxTokens,
       temperature: 0.3,
       responseMimeType: 'application/json',
@@ -57,7 +57,7 @@ export async function generateQuizActivity({
   if (!text || !text.trim()) {
     text = await geminiService.generateText(prompt, {
       model,
-      fallbackModel: null,
+      taskType: 'quiz',
       maxOutputTokens: maxTokens,
       temperature: 0.3,
     });

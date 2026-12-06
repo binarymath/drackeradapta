@@ -7,6 +7,12 @@
  */
 
 import { toast } from '../components/ui/Toast';
+import {
+    waitForExportAssets,
+    withHtml2CanvasFontMetricsFix,
+    captureLiveImageMetrics,
+    applyTradingCardCloneFixes,
+} from './html2canvasFix';
 
 export const exportTradingCardsToPdf = async (rawElement, tradingCardsTarget, filename = 'cards', options = {}) => {
     const safeTitle = (filename || 'cards')
@@ -17,35 +23,22 @@ export const exportTradingCardsToPdf = async (rawElement, tradingCardsTarget, fi
 
     toast('Gerando PDF dos cards em alta resolução, aguarde...');
 
+    const prevScrollTop = rawElement.scrollTop || 0;
     try {
         rawElement.classList?.add('pdf-capture-mode');
         if (options.extraClass) {
             rawElement.classList?.add(options.extraClass);
         }
+        rawElement.scrollTop = 0;
 
-        // Aguarda renderização estável
-        await new Promise(resolve => setTimeout(resolve, 80));
+        // Aguarda fontes web, imagens e estabilização do layout em modo PDF
+        await waitForExportAssets(tradingCardsTarget);
 
         const pageNodes = Array.from(tradingCardsTarget.querySelectorAll('.trading-card-print-page'));
         if (pageNodes.length === 0) {
             toast('Nenhum card selecionado para gerar PDF.');
             return;
         }
-
-        // Aguarda carregamento de todas as imagens nos cards
-        const images = Array.from(tradingCardsTarget.querySelectorAll('img'));
-        if (images.length > 0) {
-            await Promise.all(images.map(img => {
-                if (img.complete) return Promise.resolve();
-                return new Promise(resolve => {
-                    img.onload = resolve;
-                    img.onerror = resolve;
-                    setTimeout(resolve, 350);
-                });
-            }));
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 100));
 
         const html2canvas = (await import('html2canvas')).default || (await import('html2canvas'));
         const { jsPDF } = await import('jspdf');
@@ -57,23 +50,39 @@ export const exportTradingCardsToPdf = async (rawElement, tradingCardsTarget, fi
         });
 
         // Captura cada folha A4 individualmente garantindo fidelidade 100% sem cortes
-        for (let i = 0; i < pageNodes.length; i++) {
-            const pageEl = pageNodes[i];
-            const canvas = await html2canvas(pageEl, {
-                scale: 2, // 2x para nitidez cristalina
-                useCORS: true,
-                logging: false,
-                backgroundColor: '#ffffff',
-                width: 800,
-                windowWidth: 800
-            });
+        await withHtml2CanvasFontMetricsFix(async () => {
+            for (let i = 0; i < pageNodes.length; i++) {
+                const pageEl = pageNodes[i];
+                const liveImageMetrics = captureLiveImageMetrics(pageEl);
+                pageEl.setAttribute('data-h2c-capture-target', 'true');
+                let canvas;
+                try {
+                    canvas = await html2canvas(pageEl, {
+                        scale: 2, // 2x para nitidez cristalina
+                        useCORS: true,
+                        logging: false,
+                        backgroundColor: '#ffffff',
+                        width: 800,
+                        height: 1131,
+                        windowWidth: 800,
+                        windowHeight: 1131,
+                        scrollX: 0,
+                        scrollY: 0,
+                        onclone: (clonedDoc) => {
+                            applyTradingCardCloneFixes(clonedDoc, null, liveImageMetrics);
+                        }
+                    });
+                } finally {
+                    pageEl.removeAttribute('data-h2c-capture-target');
+                }
 
-            const imgData = canvas.toDataURL('image/jpeg', 0.98);
-            if (i > 0) {
-                pdf.addPage('a4', 'portrait');
+                const imgData = canvas.toDataURL('image/jpeg', 0.98);
+                if (i > 0) {
+                    pdf.addPage('a4', 'portrait');
+                }
+                pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
             }
-            pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
-        }
+        });
 
         pdf.save(cleanFilename);
         toast('PDF de cards baixado com sucesso!');
@@ -85,6 +94,7 @@ export const exportTradingCardsToPdf = async (rawElement, tradingCardsTarget, fi
         if (options.extraClass) {
             rawElement.classList?.remove(options.extraClass);
         }
+        rawElement.scrollTop = prevScrollTop;
     }
 };
 
@@ -118,6 +128,11 @@ export const exportActivityToPdf = async (elementOrId = 'activity-area-print', f
 
     toast('Gerando PDF fiel à tela, aguarde...');
 
+    const prevWidth = element.style.width;
+    const prevMaxWidth = element.style.maxWidth;
+    const prevMargin = element.style.margin;
+    const prevBoxSizing = element.style.boxSizing;
+
     try {
         // Marca modo de exportação para ocultar apenas botões e barras de controle (.no-print)
         rawElement.classList?.add('pdf-capture-mode');
@@ -125,29 +140,11 @@ export const exportActivityToPdf = async (elementOrId = 'activity-area-print', f
             rawElement.classList?.add(options.extraClass);
         }
 
-        // Aguarda todas as imagens dentro do elemento terminarem de carregar
-        const images = Array.from(element.querySelectorAll('img'));
-        if (images.length > 0) {
-            await Promise.all(images.map(img => {
-                if (img.complete) return Promise.resolve();
-                return new Promise(resolve => {
-                    img.onload = resolve;
-                    img.onerror = resolve;
-                    setTimeout(resolve, 400);
-                });
-            }));
-        }
-
-        // Breve pausa para garantir renderização estável
-        await new Promise(resolve => setTimeout(resolve, 100));
+        // Aguarda fontes web, imagens e estabilização do layout
+        await waitForExportAssets(element);
 
         // Normaliza largura para padrão A4 proporcional (800px) durante a captura
         // Isso impede que monitores widescreen (1200px-1920px) encolham fontes, cards e grades ao converter para 194mm
-        const prevWidth = element.style.width;
-        const prevMaxWidth = element.style.maxWidth;
-        const prevMargin = element.style.margin;
-        const prevBoxSizing = element.style.boxSizing;
-
         element.style.width = '800px';
         element.style.maxWidth = '800px';
         element.style.margin = '0 auto';
@@ -158,26 +155,29 @@ export const exportActivityToPdf = async (elementOrId = 'activity-area-print', f
         const { jsPDF } = await import('jspdf');
 
         // Captura o elemento exatamente nas proporções A4 ideais
-        const canvas = await html2canvas(element, {
-            scale: 2, // 2x para nitidez cristalina
-            useCORS: true,
-            logging: false,
-            backgroundColor: '#ffffff',
-            scrollY: 0,
-            width: 800,
-            windowWidth: 800,
-            onclone: (clonedDoc) => {
-                // Garante que nenhum texto seja cortado nas bordas durante a renderização no canvas
-                const targetWrap = clonedDoc.querySelector('.dracker-print-wrap') || clonedDoc.querySelector('.qp-wrap') || clonedDoc.body;
-                if (targetWrap) {
-                    targetWrap.querySelectorAll('p').forEach(p => {
-                        p.style.textAlign = 'left';
-                        p.style.wordBreak = 'break-word';
-                        p.style.overflowWrap = 'break-word';
-                    });
+        const canvas = await withHtml2CanvasFontMetricsFix(() =>
+            html2canvas(element, {
+                scale: 2, // 2x para nitidez cristalina
+                useCORS: true,
+                logging: false,
+                backgroundColor: '#ffffff',
+                scrollX: 0,
+                scrollY: 0,
+                width: 800,
+                windowWidth: 800,
+                onclone: (clonedDoc) => {
+                    // Garante que nenhum texto seja cortado nas bordas durante a renderização no canvas
+                    const targetWrap = clonedDoc.querySelector('.dracker-print-wrap') || clonedDoc.querySelector('.qp-wrap') || clonedDoc.body;
+                    if (targetWrap) {
+                        targetWrap.querySelectorAll('p').forEach(p => {
+                            p.style.textAlign = 'left';
+                            p.style.wordBreak = 'break-word';
+                            p.style.overflowWrap = 'break-word';
+                        });
+                    }
                 }
-            }
-        });
+            })
+        );
 
         // =========================================================================
         // FATIAMENTO INTELIGENTE ANTI-CORTE DE CARDS (WYSIWYG CANVAS SLICING)

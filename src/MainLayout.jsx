@@ -73,25 +73,30 @@ export const MainLayout = () => {
 
     const {
         isGeneratingAudio,
-        isSpeaking,
-        isPaused,
-        speechChunks,
-        chunkIndex,
         speechSettings,
         setSpeechSettings,
         generateAudio,
-        handleSpeak,
-        speakNext,
-        speakPrev,
         resetAudioState,
         showVoiceSettings,
         setShowVoiceSettings,
         showAudioRecorder,
-        setShowAudioRecorder
+        setShowAudioRecorder,
+        showLiveVoice,
+        setShowLiveVoice,
+        isLiveVoiceActive,
+        setIsLiveVoiceActive,
+        triggerChatLiveVoice
     } = useAudio();
 
     const actions = useActivityActions();
     const isChatActivity = (activeActivity?.type || activityType) === 'chat_dracker';
+
+    // Quando o chat está aberto, fecha qualquer janelinha lateral de voz para que tudo aconteça no próprio chat
+    useEffect(() => {
+        if (isChatActivity && showLiveVoice) {
+            setShowLiveVoice(false);
+        }
+    }, [isChatActivity, showLiveVoice, setShowLiveVoice]);
 
     const activityAreaRef = useRef(null);
 
@@ -533,21 +538,18 @@ export const MainLayout = () => {
                     <Header
                         className="no-print"
                         apiKeyStatus={apiKeyStatus}
-                        handleSpeak={handleSpeak}
-                        isGeneratingAudio={isGeneratingAudio}
-                        isSpeaking={isSpeaking}
-                        isPaused={isPaused}
-                        openVoiceSettings={() => setShowVoiceSettings(true)}
-                        speakPrev={speakPrev}
-                        speakNext={speakNext}
-                        speechChunks={speechChunks}
-                        chunkIndex={chunkIndex}
                         showSettings={showSettings}
                         setShowSettings={setShowSettings}
                         onBackup={exportSystemState}
-                        onRestore={importSystemState}
                         onOpenBackupCenter={openBackupCenter}
-                        openAudioRecorder={() => setShowAudioRecorder(true)}
+                        openLiveVoice={() => {
+                            if (isChatActivity) {
+                                triggerChatLiveVoice();
+                            } else {
+                                setShowLiveVoice(true);
+                            }
+                        }}
+                        isLiveVoiceActive={isLiveVoiceActive}
                         onOpenDashboard={() => {
                             selectActivityTab(null);
                             handleActivityTypeChange('dashboard');
@@ -720,6 +722,9 @@ export const MainLayout = () => {
                     setShowVoiceSettings={setShowVoiceSettings}
                     showAudioRecorder={showAudioRecorder}
                     setShowAudioRecorder={setShowAudioRecorder}
+                    showLiveVoice={showLiveVoice}
+                    setShowLiveVoice={setShowLiveVoice}
+                    setIsLiveVoiceActive={setIsLiveVoiceActive}
                     speechSettings={speechSettings}
                     setSpeechSettings={setSpeechSettings}
                     tabSelectionModal={tabSelectionModal}

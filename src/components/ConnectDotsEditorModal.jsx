@@ -7,6 +7,7 @@ import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
 import { toast } from './ui/Toast';
 import { GlobalAIGeneratorPanel } from './common/GlobalAIGeneratorPanel';
+import { useGemini } from '../contexts/GeminiContext';
 
 const AVAILABLE_COLORS = [
     'bg-blue-100 border-blue-400 text-blue-900',
@@ -28,6 +29,7 @@ export function ConnectDotsEditorModal({
     lessonDetails = '',
     geminiService
 }) {
+    const { selectedModel } = useGemini();
     const [pairs, setPairs] = useState([]);
     const [topicInput, setTopicInput] = useState('');
     const [detailsInput, setDetailsInput] = useState('');
@@ -132,7 +134,8 @@ REGRAS OBRIGATÓRIAS:
 ]`;
 
             const rawText = await geminiService.generateText(prompt, {
-                model: 'gemini-2.5-flash',
+                model: selectedModel,
+                taskType: 'connect_dots',
                 maxOutputTokens: 3000,
                 temperature: 0.6,
                 responseMimeType: "application/json"

@@ -231,6 +231,7 @@ Retorne SOMENTE um array JSON no formato exato:
 
             const text = await geminiService.generateText(prompt, {
                 model: selectedModel,
+                taskType: 'crossword_math',
                 maxOutputTokens: 8000,
                 temperature: 0.7,
                 responseMimeType: "application/json"
@@ -323,6 +324,7 @@ REGRAS OBRIGATÓRIAS:
 
             const text = await geminiService.generateText(prompt, {
                 model: selectedModel,
+                taskType: 'crossword_text',
                 maxOutputTokens: 8000,
                 temperature: 0.5,
                 responseMimeType: "application/json"

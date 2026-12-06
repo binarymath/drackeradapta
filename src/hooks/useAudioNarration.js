@@ -1,6 +1,9 @@
 import { useState, useRef, useCallback } from 'react';
 
 const DEFAULT_SETTINGS = {
+  engine: 'gemini_auto', // 'gemini_auto' (3.8 Flash TTS / Lite TTS) | 'browser'
+  geminiVoice: 'Puck',
+  ttsQuality: 'auto', // 'auto' | 'high' | 'lite'
   voiceURI: '',
   rate: 1.1,
   pitch: 1.0
@@ -14,16 +17,35 @@ export function useAudioNarration(geminiService) {
   const [chunkIndex, setChunkIndex] = useState(0);
   const [speechSettings, setSpeechSettings] = useState(DEFAULT_SETTINGS);
   const utteranceRef = useRef(null);
+  const audioElRef = useRef(null);
+  const activeObjectUrlRef = useRef(null);
 
-  const resetAudioState = useCallback(() => {
+  const stopActivePlayback = useCallback(() => {
     window.speechSynthesis.cancel();
     utteranceRef.current = null;
+    if (audioElRef.current) {
+      try {
+        audioElRef.current.pause();
+        audioElRef.current.src = '';
+      } catch {
+        // noop
+      }
+      audioElRef.current = null;
+    }
+    if (activeObjectUrlRef.current) {
+      URL.revokeObjectURL(activeObjectUrlRef.current);
+      activeObjectUrlRef.current = null;
+    }
+  }, []);
+
+  const resetAudioState = useCallback(() => {
+    stopActivePlayback();
     setSpeechChunks([]);
     setChunkIndex(0);
     setIsSpeaking(false);
     setIsPaused(false);
     setIsGeneratingAudio(false);
-  }, []);
+  }, [stopActivePlayback]);
 
   const generateAudio = useCallback((text) => {
     if (!text || !geminiService) return;
@@ -35,9 +57,7 @@ export function useAudioNarration(geminiService) {
     setIsGeneratingAudio(false);
   }, [geminiService]);
 
-  const playChunk = useCallback((index) => {
-    if (index < 0 || index >= speechChunks.length) return;
-
+  const playChunkBrowser = useCallback((index, onFinishChunk) => {
     const selectVoice = (voices) => {
       if (speechSettings.voiceURI) {
         return voices.find(v => v.voiceURI === speechSettings.voiceURI) || null;
@@ -71,10 +91,7 @@ export function useAudioNarration(geminiService) {
 
     utterance.onend = () => {
       setIsSpeaking(false);
-      if (index < speechChunks.length - 1) {
-        setChunkIndex(index + 1);
-        playChunk(index + 1);
-      }
+      onFinishChunk();
     };
 
     utterance.onerror = (e) => {
@@ -87,7 +104,92 @@ export function useAudioNarration(geminiService) {
     window.speechSynthesis.speak(utterance);
   }, [speechChunks, speechSettings.pitch, speechSettings.rate, speechSettings.voiceURI]);
 
+  const playChunk = useCallback(async (index) => {
+    if (index < 0 || index >= speechChunks.length) return;
+
+    stopActivePlayback();
+    const chunkText = speechChunks[index];
+
+    const advanceNext = () => {
+      if (index < speechChunks.length - 1) {
+        setChunkIndex(index + 1);
+        playChunk(index + 1);
+      }
+    };
+
+    const useGeminiTTS =
+      speechSettings.engine !== 'browser' &&
+      Boolean(geminiService?.apiKey) &&
+      typeof geminiService?.generateSpeechAudioUrl === 'function';
+
+    if (useGeminiTTS) {
+      try {
+        setIsGeneratingAudio(true);
+        const { url } = await geminiService.generateSpeechAudioUrl(chunkText, {
+          voice: speechSettings.geminiVoice || 'Aoede',
+          quality: speechSettings.ttsQuality || 'auto',
+        });
+
+        activeObjectUrlRef.current = url;
+        const audio = new Audio(url);
+        audio.playbackRate = Math.min(2, Math.max(0.5, Number(speechSettings.rate) || 1));
+
+        audio.onplay = () => {
+          setIsGeneratingAudio(false);
+          setIsSpeaking(true);
+          setIsPaused(false);
+        };
+
+        audio.onended = () => {
+          setIsSpeaking(false);
+          if (activeObjectUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            activeObjectUrlRef.current = null;
+          }
+          advanceNext();
+        };
+
+        audio.onerror = () => {
+          setIsGeneratingAudio(false);
+          setIsSpeaking(false);
+          playChunkBrowser(index, advanceNext);
+        };
+
+        audioElRef.current = audio;
+        await audio.play();
+        return;
+      } catch (err) {
+        console.warn('[useAudioNarration] Gemini TTS indisponível, alternando para voz do navegador:', err.message);
+        setIsGeneratingAudio(false);
+      }
+    }
+
+    playChunkBrowser(index, advanceNext);
+  }, [
+    geminiService,
+    playChunkBrowser,
+    speechChunks,
+    speechSettings.engine,
+    speechSettings.geminiVoice,
+    speechSettings.rate,
+    speechSettings.ttsQuality,
+    stopActivePlayback,
+  ]);
+
   const handleSpeak = useCallback(() => {
+    if (audioElRef.current) {
+      if (isSpeaking && !isPaused) {
+        audioElRef.current.pause();
+        setIsPaused(true);
+      } else if (isPaused) {
+        audioElRef.current.play();
+        setIsPaused(false);
+      } else {
+        playChunk(chunkIndex);
+      }
+      return;
+    }
+
     if (isSpeaking && !isPaused) {
       window.speechSynthesis.pause();
       setIsPaused(true);
@@ -101,17 +203,19 @@ export function useAudioNarration(geminiService) {
 
   const speakNext = useCallback(() => {
     if (chunkIndex < speechChunks.length - 1) {
-      setChunkIndex(prev => prev + 1);
+      const nextIdx = chunkIndex + 1;
+      setChunkIndex(nextIdx);
       setIsSpeaking(false);
-      setTimeout(() => playChunk(chunkIndex + 1), 100);
+      setTimeout(() => playChunk(nextIdx), 100);
     }
   }, [chunkIndex, playChunk, speechChunks]);
 
   const speakPrev = useCallback(() => {
     if (chunkIndex > 0) {
-      setChunkIndex(prev => prev - 1);
+      const prevIdx = chunkIndex - 1;
+      setChunkIndex(prevIdx);
       setIsSpeaking(false);
-      setTimeout(() => playChunk(chunkIndex - 1), 100);
+      setTimeout(() => playChunk(prevIdx), 100);
     }
   }, [chunkIndex, playChunk]);
 

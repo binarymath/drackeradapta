@@ -692,7 +692,7 @@ export async function generateDrackerMusicWithAI({
     // Temperatura 0.8 para garantir variabilidade e vocabulário pedagógico rico
     const rawResponse = await geminiService.generateText(prompt, {
       model,
-      fallbackModel: null,
+      taskType: 'music',
       maxOutputTokens: 8192,
       temperature: 0.8,
       responseMimeType: 'application/json'

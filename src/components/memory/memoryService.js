@@ -1,16 +1,55 @@
 
+import { GEMINI_MODELS } from '../../services/geminiModels';
+
 export const memoryService = {
-    // Busca imagem de fundo (Imagen ou Pollinations)
+    // Busca imagem de fundo usando Gemini Nano Banana 2.1 (prioritário) com fallback para Imagen / Pollinations
     generateBackground: async (topicTerm, apiKey) => {
         if (!apiKey) {
             return `https://image.pollinations.ai/prompt/abstract%20background%20${topicTerm}?width=1080&height=720&nologo=true&blur=5`;
         }
 
+        const prompt = `A beautiful, artistic, abstract background wallpaper about ${topicTerm}, soft colors, cinematic lighting, no text`;
+
+        // 1ª Tentativa: Gemini Nano Banana 2.1
         try {
-            const prompt = `A beautiful, artistic, abstract background wallpaper about ${topicTerm}, soft colors, 4k resolution, cinematic lighting, no text`;
-            const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict?key=${apiKey}`, {
+            const nanoResp = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODELS.IMAGE_NANO_BANANA}:generateContent`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': apiKey,
+                    },
+                    body: JSON.stringify({
+                        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+                        generationConfig: {
+                            responseModalities: ['TEXT', 'IMAGE'],
+                            imageConfig: { aspectRatio: '16:9', imageSize: '1K' },
+                        },
+                    }),
+                }
+            );
+            if (nanoResp.ok) {
+                const nanoData = await nanoResp.json();
+                const parts = nanoData?.candidates?.[0]?.content?.parts || [];
+                const imgPart = parts.find((p) => p.inlineData?.data);
+                if (imgPart?.inlineData?.data) {
+                    const mime = imgPart.inlineData.mimeType || 'image/png';
+                    return `data:${mime};base64,${imgPart.inlineData.data}`;
+                }
+            }
+        } catch (err) {
+            console.warn('Erro no Nano Banana 2.1, tentando fallback Imagen:', err);
+        }
+
+        // 2ª Tentativa: Fallback Imagen 4
+        try {
+            const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': apiKey,
+                },
                 body: JSON.stringify({
                     instances: [{ prompt: prompt }],
                     parameters: { sampleCount: 1 }
@@ -53,8 +92,12 @@ export const memoryService = {
                 Qual a capital da França? | Paris
                 Quanto é 2 + 2? | 4`;
 
-                // Usa o serviço centralizado do app (que já trata retry/models/key)
-                const text = await geminiService.generateText(prompt, { temperature: 0.7, model });
+                // Usa o serviço centralizado do app (que roteia automaticamente para gemini-3.6-flash no modo inteligente)
+                const text = await geminiService.generateText(prompt, {
+                    temperature: 0.7,
+                    model,
+                    taskType: 'memory_pairs',
+                });
 
                 if (text) {
                     // Parse de texto linha a linha

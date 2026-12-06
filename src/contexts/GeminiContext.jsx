@@ -1,5 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { createGeminiService } from '../services/geminiService';
+import {
+    AUTO_MODEL_ID,
+    TEXT_MODEL_OPTIONS,
+    normalizeSelectedModel,
+} from '../services/geminiModels';
 import { safeLocalStorageGet, safeLocalStorageSet, safeLocalStorageRemove } from '../utils/storage';
 
 const GeminiContext = createContext();
@@ -17,9 +22,10 @@ export const useGemini = () => {
             geminiService: null,
             systemStatus: null,
             setSystemStatus: () => {},
-            selectedModel: 'gemini-2.5-flash',
+            selectedModel: AUTO_MODEL_ID,
             setSelectedModel: () => {},
-            modelOptions: [],
+            modelOptions: TEXT_MODEL_OPTIONS,
+            lastUsedModel: null,
             showSettings: false,
             setShowSettings: () => {}
         };
@@ -31,22 +37,32 @@ export const GeminiProvider = ({ children }) => {
     const [apiKey, setApiKey] = useState(() => safeLocalStorageGet('gemini_api_key') || '');
     const [apiKeyStatus, setApiKeyStatus] = useState('empty');
     const [systemStatus, setSystemStatus] = useState(null);
+    const [lastUsedModel, setLastUsedModel] = useState(null);
 
-    // Model selection state
-    const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
+    // Model selection state — padrão: Modo Inteligente ('auto')
+    const [selectedModel, setSelectedModelState] = useState(() => {
+        const saved = safeLocalStorageGet('gemini_selected_model');
+        return normalizeSelectedModel(saved);
+    });
+
+    const setSelectedModel = useCallback((modelId) => {
+        const normalized = normalizeSelectedModel(modelId);
+        setSelectedModelState(normalized);
+        safeLocalStorageSet('gemini_selected_model', normalized);
+    }, []);
 
     // Settings UI
     const [showSettings, setShowSettings] = useState(() => !safeLocalStorageGet('gemini_api_key'));
 
-
-    const modelOptions = useMemo(() => [
-        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
-    ], []);
+    const modelOptions = useMemo(() => TEXT_MODEL_OPTIONS, []);
 
     // Create Service Instance
     const geminiService = useMemo(() => {
         if (!apiKey) return null;
         return createGeminiService(apiKey, (status) => {
+            if (status?.details?.model) {
+                setLastUsedModel(status.details.model);
+            }
             if (status.type === 'success') {
                 setSystemStatus(null);
                 return;
@@ -106,6 +122,7 @@ export const GeminiProvider = ({ children }) => {
             selectedModel,
             setSelectedModel,
             modelOptions,
+            lastUsedModel,
             showSettings,
             setShowSettings
         }}>

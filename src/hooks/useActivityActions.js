@@ -284,7 +284,13 @@ export const useActivityActions = () => {
                     : (difficulty?.includes('Médio') || difficulty === 'hard') ? 'Avançado' : (difficulty?.includes('Infantil') || difficulty === 'easy') ? 'Fácil' : 'Média';
                 
                 // Gera perguntas apenas para os alunos ativos
-                const generatedQuestions = await geminiService.generateRouletteQuestions(topic, activeNames, lessonDetails, levelLabel);
+                const generatedQuestions = await geminiService.generateRouletteQuestions(
+                    topic,
+                    activeNames,
+                    lessonDetails,
+                    levelLabel,
+                    { model: selectedModel }
+                );
                 
                 addActivityTab({
                     title: topic ? `Roleta: ${topic}` : "Roleta",
@@ -311,6 +317,8 @@ export const useActivityActions = () => {
 
             let text = await geminiService.generateText(prompt, {
                 model: selectedModel,
+                taskType: 'general',
+                useDecisionRouter: true,
                 maxOutputTokens: 4000,
                 temperature: 0.7
             });

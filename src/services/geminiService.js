@@ -1,31 +1,67 @@
 /**
  * Serviço para interação com a API Gemini
  * Centraliza toda a lógica de comunicação com a API, incluindo:
- * - Retry com backoff exponencial
- * - Fallback entre modelos
+ * - Roteamento inteligente entre modelos especializados (Gemini 4 / 3.8 / 3.6 / 3.5 / Decision / Nano Banana / TTS / Transcribe / Live)
+ * - Retry com backoff exponencial e cadeia de fallback resiliente
  * - Gerenciamento de rate limiting
- * - Conversão de áudio (TTS)
+ * - Conversão de áudio (TTS), transcrição (STT) e geração de imagens
  */
 
 import { safeJSONParse } from '../utils/jsonUtils';
 import { shuffleInPlace } from '../utils/array';
+import {
+  AUTO_MODEL_ID,
+  GEMINI_MODELS,
+  TASK_MODEL_PROFILES,
+  getModelDisplayName,
+  normalizeSelectedModel,
+  resolveTextModelChain,
+  resolveTTSModelChain,
+} from './geminiModels';
+import {
+  createLiveVoiceSession,
+  createLiveTranslateSession,
+  createLiveTranscriptionSession,
+} from './geminiLiveService';
 
 const API_ROOT = 'https://generativelanguage.googleapis.com';
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = AUTO_MODEL_ID;
+
+async function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Falha ao converter arquivo de áudio para Base64.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 class GeminiService {
   constructor(apiKey, statusCallback = null) {
     this.apiKey = apiKey;
     this.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/models';
     this.lastRequestTime = 0;
-    this.minRequestInterval = 5000; // 5 segundos entre requisições
+    this.minRequestInterval = 1200; // Intervalo suave entre requisições para evitar throttling
     this.statusCallback = statusCallback; // Callback para reportar status
+    this.lastUsedModel = null;
+    this.lastRoutingInfo = null;
+    this._modelCooldownUntil = new Map();
+    this._nanoBananaQuotaCooldownUntil = 0;
+    this._freeImageCooldownUntil = 0;
   }
 
   /**
    * Atualiza a chave da API
    */
   setApiKey(apiKey) {
+    if (this.apiKey !== apiKey) {
+      this._modelCooldownUntil.clear();
+      this._nanoBananaQuotaCooldownUntil = 0;
+    }
     this.apiKey = apiKey;
   }
 
@@ -71,33 +107,174 @@ class GeminiService {
   }
 
   /**
+   * Executa classificação/roteamento calibrado com o Gemini Decision 1 (zero tokens de saída).
+   * Endpoint oficial: POST /v1beta/decisions
+   */
+  async makeDecision(input, questions, options = {}) {
+    if (!this.apiKey) {
+      throw new Error('Chave de API não informada.');
+    }
+
+    const { timeoutMs = 2500 } = options;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(`${API_ROOT}/v1beta/decisions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': this.apiKey,
+        },
+        body: JSON.stringify({
+          model: GEMINI_MODELS.DECISION_1,
+          input,
+          questions,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `Decisions API HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Classifica a complexidade de uma solicitação livre ou turno de chat usando
+   * gemini-decision-1 (com fallback heurístico instantâneo caso indisponível).
+   */
+  async classifyTaskComplexity(text, contextType = 'chat') {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) {
+      return {
+        tier: 'balanced',
+        taskType: contextType === 'chat' ? 'chat_balanced' : 'general',
+        source: 'heuristic',
+      };
+    }
+
+    // Heurística instantânea para entradas muito curtas (evita chamada extra de rede)
+    const lower = cleanText.toLowerCase();
+    if (cleanText.length <= 28 && /^(1|2|3|sim|não|nao|ok|olá|ola|oi|bom dia|boa tarde|obrigado|valeu|pode ser|concordo|história|historia|metodologia|questionamentos)\b/.test(lower)) {
+      return {
+        tier: 'quick',
+        taskType: contextType === 'chat' ? 'chat_quick' : 'hangman_hint',
+        source: 'heuristic',
+      };
+    }
+
+    try {
+      const decision = await this.makeDecision(cleanText.slice(0, 3000), {
+        complexity: {
+          type: 'choice',
+          instructions:
+            'Classifique a complexidade pedagógica e cognitiva necessária para responder a esta solicitação de um professor.',
+          criteria: {
+            quick:
+              'Pergunta curta, confirmação simples, escolha de opção, dica rápida ou resposta breve e direta.',
+            balanced:
+              'Atividade estruturada padrão, lista de questões, explicação curricular ou conversa pedagógica normal.',
+            complex:
+              'Plano de aula completo, metodologia ativa fundamentada, narrativa longa, história infantil rica, RPG, diagnóstico pedagógico aprofundado ou raciocínio matemático/científico em múltiplas etapas.',
+          },
+        },
+      });
+
+      const choice = decision?.answers?.complexity?.choice;
+      if (choice === 'complex') {
+        return {
+          tier: 'complex',
+          taskType: 'chat_complex',
+          source: GEMINI_MODELS.DECISION_1,
+          confidence: decision?.answers?.complexity?.confidence ?? null,
+        };
+      }
+      if (choice === 'quick') {
+        return {
+          tier: 'quick',
+          taskType: 'chat_quick',
+          source: GEMINI_MODELS.DECISION_1,
+          confidence: decision?.answers?.complexity?.confidence ?? null,
+        };
+      }
+      if (choice === 'balanced') {
+        return {
+          tier: 'balanced',
+          taskType: contextType === 'chat' ? 'chat_balanced' : 'general',
+          source: GEMINI_MODELS.DECISION_1,
+          confidence: decision?.answers?.complexity?.confidence ?? null,
+        };
+      }
+    } catch (err) {
+      console.warn('[GeminiService] Roteador gemini-decision-1 indisponível, usando heurística local:', err.message);
+    }
+
+    // Fallback heurístico determinístico
+    const isComplex =
+      cleanText.length > 260 ||
+      /(plano de aula|metodologia ativa|hist[óo]ria|sequ[êe]ncia did[áa]tica|fundamenta[çc][ãa]o|bncc|avalia[çc][ãa]o|adapta[çc][ãa]o curricular|neuroci[êe]ncia|parecer|relat[óo]rio|passo a passo|rpg|livro)/i.test(
+        cleanText
+      );
+
+    if (isComplex) {
+      return { tier: 'complex', taskType: 'chat_complex', source: 'heuristic' };
+    }
+    if (cleanText.length < 60) {
+      return { tier: 'quick', taskType: 'chat_quick', source: 'heuristic' };
+    }
+    return {
+      tier: 'balanced',
+      taskType: contextType === 'chat' ? 'chat_balanced' : 'general',
+      source: 'heuristic',
+    };
+  }
+
+  /**
+   * Extrai texto útil ignorando blocos de raciocínio interno (`thought: true`).
+   */
+  extractTextFromCandidate(data) {
+    const candidate = data?.candidates?.[0];
+    const finishReason = candidate?.finishReason;
+
+    if (finishReason && finishReason !== 'STOP') {
+      console.warn(`[GeminiService] Aviso: finishReason é ${finishReason}`);
+    }
+
+    const parts = candidate?.content?.parts || [];
+    const textParts = parts.filter((p) => p.text && !p.thought).map((p) => p.text);
+    return textParts.join('') || parts.find((p) => p.text)?.text || '';
+  }
+
+  /**
    * Faz requisição para a API com retry e backoff exponencial
    */
   async request(model, payload, options = {}) {
     const {
-      maxRetries = 8,
-      initialDelay = 3000,
-      maxDelay = 90000,
-      fallbackModel = null
+      maxRetries = 3,
+      initialDelay = 1500,
+      maxDelay = 30000,
+      apiVersion = 'v1beta',
     } = options;
 
     let lastError = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        // Determine API version based on model name or option
-        // gemini-2.5-flash-tts often requires v1alpha, while others use v1beta
-        const apiVersion = options.apiVersion || (model.includes('gemini-2.5') ? 'v1alpha' : 'v1beta');
-        const url = `${API_ROOT}/${apiVersion}/models/${model}:generateContent`;
+        const resolvedVersion = options.apiVersion || apiVersion || 'v1beta';
+        const url = `${API_ROOT}/${resolvedVersion}/models/${model}:generateContent`;
 
-        const response = await fetch(
-          url,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
-            body: JSON.stringify(payload)
-          }
-        );
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
+          body: JSON.stringify(payload),
+        });
 
         // Trata erros de overload/rate limit
         if (response.status === 503) {
@@ -107,8 +284,6 @@ class GeminiService {
           const errorData = await response.json().catch(() => ({}));
           const detail = errorData.error?.message || 'Limite de requisições';
 
-          // Tenta extrair o tempo de espera da mensagem de erro
-          // Ex: "Please retry in 44.34s"
           const match = detail.match(/retry in (\d+(\.\d+)?)s/);
           let userMessage = 'Limite de uso da API atingido. ';
 
@@ -119,12 +294,16 @@ class GeminiService {
             userMessage += 'Tente novamente em alguns instantes.';
           }
 
-          throw new Error(`RATE_LIMIT: ${userMessage}`);
+          const err = new Error(`RATE_LIMIT: ${userMessage}`);
+          err.status = 429;
+          throw err;
         }
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.error?.message || `HTTP ${response.status}`);
+          const err = new Error(errorData.error?.message || `HTTP ${response.status}`);
+          err.status = response.status;
+          throw err;
         }
 
         const data = await response.json();
@@ -132,208 +311,483 @@ class GeminiService {
         // Verifica erros na resposta
         if (data.error) {
           const errorMsg = data.error.message?.toLowerCase() || '';
-          if (errorMsg.includes('overloaded') ||
+          if (
+            errorMsg.includes('overloaded') ||
             errorMsg.includes('resource') ||
-            data.error.code === 503) {
+            data.error.code === 503
+          ) {
             throw new Error('OVERLOADED');
           }
-          throw new Error(data.error.message || 'Erro desconhecido');
+          const err = new Error(data.error.message || 'Erro desconhecido');
+          err.status = data.error.code;
+          throw err;
         }
 
-        this.reportStatus('success', 'Concluído');
+        this.lastUsedModel = model;
+        this.reportStatus('success', 'Concluído', { model });
         return data;
-
       } catch (error) {
         lastError = error;
-        const isOverloaded = error.message === 'OVERLOADED' ||
-          error.message.toLowerCase().includes('overloaded');
+        const isOverloaded =
+          error.message === 'OVERLOADED' || error.message.toLowerCase().includes('overloaded');
 
-        // Se não é overload ou esgotou tentativas, falha
         if (!isOverloaded || attempt >= maxRetries) {
           break;
         }
 
-        // Calcula delay com backoff exponencial e jitter
         const baseDelay = initialDelay * Math.pow(2, attempt);
-        const jitter = Math.random() * 1000;
+        const jitter = Math.random() * 800;
         const delay = Math.min(baseDelay + jitter, maxDelay);
         const seconds = Math.round(delay / 1000);
 
-        this.reportStatus('retry', `Tentativa ${attempt + 1}/${maxRetries} - Aguardando ${seconds}s`,
-          { attempt: attempt + 1, maxRetries, delay, seconds });
-        console.log(`Tentativa ${attempt + 1}/${maxRetries} - Aguardando ${seconds}s...`);
+        this.reportStatus(
+          'retry',
+          `Tentativa ${attempt + 1}/${maxRetries} (${getModelDisplayName(model)}) - Aguardando ${seconds}s`,
+          { attempt: attempt + 1, maxRetries, delay, seconds, model }
+        );
+        console.log(`[GeminiService] Retry ${model} (${attempt + 1}/${maxRetries}) em ${seconds}s...`);
 
-        await new Promise(resolve => setTimeout(resolve, delay));
+        await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }
-
-    // Se tiver modelo de fallback e falhou, tenta com ele
-    // DESABILITADO: usar apenas o modelo selecionado
-    // if (fallbackModel && lastError?.message === 'OVERLOADED') {
-    //   this.reportStatus('fallback', `Mudando para modelo alternativo: ${fallbackModel}`, { fallbackModel });
-    //   console.log(`Tentando modelo fallback: ${fallbackModel}`);
-    //   return this.request(fallbackModel, payload, {
-    //     ...options,
-    //     maxRetries: 3,
-    //     fallbackModel: null
-    //   });
-    // }
 
     throw lastError;
   }
 
   /**
-   * Gera texto usando rotação inteligente de modelos para evitar erros de Rate Limit
+   * Executa uma requisição percorrendo automaticamente a cadeia de modelos
+   * do mais adequado ao fallback mais resiliente, com failover instantâneo em 503
+   * e memória temporária de cooldown para modelos sobrecarregados.
+   */
+  async executeWithModelChain(modelChain, payload, options = {}) {
+    const { taskType = 'general', maxRetriesPerModel = 1, routingSource = 'profile' } = options;
+    const now = Date.now();
+
+    // Prioriza modelos saudáveis (fora de cooldown 503), mantendo os em cooldown ao final como última reserva
+    const healthyModels = modelChain.filter(
+      (m) => (this._modelCooldownUntil.get(m) || 0) <= now
+    );
+    const cooledModels = modelChain.filter(
+      (m) => (this._modelCooldownUntil.get(m) || 0) > now
+    );
+    const orderedChain = [...healthyModels, ...cooledModels];
+
+    let lastError = null;
+
+    for (let i = 0; i < orderedChain.length; i++) {
+      const candidateModel = orderedChain[i];
+      const profileLabel = TASK_MODEL_PROFILES[taskType]?.label || 'Geração IA';
+      const hasMoreFallbacks = i < orderedChain.length - 1;
+
+      this.lastRoutingInfo = {
+        model: candidateModel,
+        taskType,
+        taskLabel: profileLabel,
+        routingSource,
+        isFallback: i > 0 || cooledModels.length > 0,
+        timestamp: Date.now(),
+      };
+
+      this.reportStatus(
+        i === 0 ? 'model_selected' : 'fallback',
+        i === 0
+          ? `${profileLabel} • ${getModelDisplayName(candidateModel)}`
+          : `Alternando para ${getModelDisplayName(candidateModel)}...`,
+        this.lastRoutingInfo
+      );
+
+      // Remove thinkingConfig para modelos que não suportam thinkingLevel
+      const supportsThinkingLevel =
+        candidateModel === GEMINI_MODELS.HYDROGEN || candidateModel === GEMINI_MODELS.FLASH_38;
+      let payloadForModel = payload;
+      if (!supportsThinkingLevel && payload?.generationConfig?.thinkingConfig) {
+        const restGenConfig = { ...payload.generationConfig };
+        delete restGenConfig.thinkingConfig;
+        payloadForModel = {
+          ...payload,
+          generationConfig: restGenConfig,
+        };
+      }
+
+      try {
+        console.log(
+          `[GeminiService] [${taskType}] Tentando modelo ${i + 1}/${orderedChain.length}: ${candidateModel}`
+        );
+
+        // Quando ainda há fallbacks disponíveis, falha rápido no primeiro 503 em vez de travar em retries
+        const data = await this.request(candidateModel, payloadForModel, {
+          maxRetries: hasMoreFallbacks ? 0 : Math.max(1, maxRetriesPerModel),
+          initialDelay: 1200,
+        });
+
+        this._modelCooldownUntil.delete(candidateModel);
+        return { data, model: candidateModel };
+      } catch (error) {
+        lastError = error;
+        const msg = String(error?.message || '').toLowerCase();
+        const isAuthError =
+          error?.status === 401 ||
+          error?.status === 403 ||
+          msg.includes('api key') ||
+          msg.includes('permission denied');
+        const isOverloaded =
+          error?.message === 'OVERLOADED' ||
+          error?.status === 503 ||
+          msg.includes('overloaded') ||
+          msg.includes('unavailable');
+
+        if (isOverloaded) {
+          this._modelCooldownUntil.set(candidateModel, Date.now() + 45000);
+        }
+
+        console.warn(`[GeminiService] Modelo ${candidateModel} falhou (${error.message})`);
+
+        // Não faz fallback se a chave de API for inválida
+        if (isAuthError) {
+          throw error;
+        }
+      }
+    }
+
+    throw lastError || new Error('Todos os modelos Gemini da cadeia falharam.');
+  }
+
+  /**
+   * Gera texto selecionando inteligentemente o melhor modelo para a tarefa
+   * com fallback automático em cadeia.
    */
   async generateText(prompt, options = {}) {
     const {
       maxOutputTokens = 4000,
-      temperature = 0.7
+      temperature = 0.7,
+      taskType: requestedTaskType = 'general',
+      useDecisionRouter = false,
     } = options;
 
-    // Usa o modelo informado (seletor da interface); padrão: gemini-2.5-flash (sem fallback)
-    const MODEL = options.model || DEFAULT_MODEL;
+    const selectedModel = normalizeSelectedModel(options.model || DEFAULT_MODEL);
+    let effectiveTaskType = requestedTaskType;
+    let routingSource = selectedModel === AUTO_MODEL_ID ? 'profile' : 'manual';
+
+    // Em modo automático para tarefas livres/genéricas, classifica complexidade via gemini-decision-1
+    if (
+      selectedModel === AUTO_MODEL_ID &&
+      (requestedTaskType === 'auto' || (requestedTaskType === 'general' && useDecisionRouter))
+    ) {
+      const routed = await this.classifyTaskComplexity(prompt, 'text');
+      effectiveTaskType = routed.taskType;
+      routingSource = routed.source;
+    }
+
+    const modelChain = resolveTextModelChain({
+      model: selectedModel,
+      taskType: effectiveTaskType,
+    });
 
     await this.enforceRateLimit();
 
     const payload = {
-      contents: [{ parts: [{ text: prompt }] }],
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         maxOutputTokens,
-        temperature
+        temperature,
       },
       safetySettings: [
-        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
-      ]
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+      ],
     };
 
     if (options.responseMimeType) {
       payload.generationConfig.responseMimeType = options.responseMimeType;
     }
 
-    try {
-      console.log(`[GeminiService] Tentando modelo: ${MODEL}`);
-
-      const data = await this.request(MODEL, payload, {
-        maxRetries: 2,
-        initialDelay: 2000
-      });
-
-      const candidate = data.candidates?.[0];
-      const finishReason = candidate?.finishReason;
-      
-      if (finishReason && finishReason !== 'STOP') {
-        console.warn(`[GeminiService] Aviso: finishReason é ${finishReason}`);
-      }
-
-      // O gemini-2.5-flash (v1alpha) pode retornar múltiplas partes:
-      // partes com "thought: true" são raciocínio interno (ignorar)
-      // partes sem "thought" ou com "thought: false" são o texto final
-      const parts = candidate?.content?.parts || [];
-      const textParts = parts.filter(p => p.text && !p.thought).map(p => p.text);
-      const text = textParts.join('') || parts.find(p => p.text)?.text || '';
-
-      if (!text) {
-        console.warn('[GeminiService] Partes recebidas:', JSON.stringify(parts).slice(0, 500));
-        throw new Error('Resposta vazia da API');
-      }
-
-      return text;
-
-    } catch (error) {
-      console.error(`[GeminiService] Erro com modelo ${MODEL}:`, error.message);
-      throw error;
+    if (options.thinkingLevel) {
+      payload.generationConfig.thinkingConfig = {
+        thinkingLevel: options.thinkingLevel,
+      };
     }
+
+    const { data, model } = await this.executeWithModelChain(modelChain, payload, {
+      taskType: effectiveTaskType,
+      routingSource,
+      maxRetriesPerModel: 1,
+    });
+
+    const text = this.extractTextFromCandidate(data);
+    if (!text) {
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      console.warn(`[GeminiService] Resposta vazia de ${model}:`, JSON.stringify(parts).slice(0, 500));
+      throw new Error('Resposta vazia da API');
+    }
+
+    return text;
   }
 
   /**
    * Responde ao chat (sessão Conversar com Drácker) mantendo histórico.
-   * history: Array de { role: "user" | "model", parts: [{ text: string }] }
+   * Em modo inteligente, usa gemini-decision-1 para escolher entre:
+   * - gemini-3.5-flash-lite (respostas rápidas)
+   * - gemini-3.8-flash (conversa equilibrada)
+   * - gemini-4-hydrogen (planejamento pedagógico aprofundado e histórias)
    */
   async generateChatReply(history, systemInstruction = '', options = {}) {
     const {
       maxOutputTokens = 4000,
-      temperature = 0.7
+      temperature = 0.7,
     } = options;
 
-    const MODEL = options.model || DEFAULT_MODEL;
+    const selectedModel = normalizeSelectedModel(options.model || DEFAULT_MODEL);
+
+    // Garante que o histórico termine em um turno de usuário (requisito Gemini 3.6 / 4)
+    const sanitizedHistory = Array.isArray(history) ? [...history] : [];
+    while (sanitizedHistory.length > 0 && sanitizedHistory[sanitizedHistory.length - 1]?.role === 'model') {
+      sanitizedHistory.pop();
+    }
+    if (sanitizedHistory.length === 0) {
+      throw new Error('Histórico sem mensagem do usuário.');
+    }
+
+    const lastUserMessage =
+      sanitizedHistory[sanitizedHistory.length - 1]?.parts?.map((p) => p.text || '').join(' ') || '';
+
+    let taskType = options.taskType || 'chat_balanced';
+    let routingSource = selectedModel === AUTO_MODEL_ID ? 'profile' : 'manual';
+
+    if (selectedModel === AUTO_MODEL_ID && !options.taskType) {
+      const routed = await this.classifyTaskComplexity(lastUserMessage, 'chat');
+      taskType = routed.taskType;
+      routingSource = routed.source;
+    }
+
+    const modelChain = resolveTextModelChain({
+      model: selectedModel,
+      taskType,
+    });
 
     await this.enforceRateLimit();
 
     const payload = {
-      contents: history,
+      contents: sanitizedHistory,
       generationConfig: {
         maxOutputTokens,
-        temperature
+        temperature,
       },
       safetySettings: [
-        { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-        { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
-      ]
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+      ],
     };
 
     if (systemInstruction) {
       payload.systemInstruction = {
-        parts: [{ text: systemInstruction }]
+        parts: [{ text: systemInstruction }],
       };
     }
 
-    try {
-      console.log(`[GeminiService] Chat request com modelo: ${MODEL}`);
-      const data = await this.request(MODEL, payload, { maxRetries: 2, initialDelay: 2000 });
-      
-      const candidate = data.candidates?.[0];
-      const parts = candidate?.content?.parts || [];
-      const textParts = parts.filter(p => p.text && !p.thought).map(p => p.text);
-      const text = textParts.join('') || parts.find(p => p.text)?.text || '';
+    const { data } = await this.executeWithModelChain(modelChain, payload, {
+      taskType,
+      routingSource,
+      maxRetriesPerModel: 1,
+    });
 
-      if (!text) throw new Error('Resposta vazia da API no chat');
-      return text;
-    } catch (error) {
-      console.error(`[GeminiService] Erro no Chat com ${MODEL}:`, error.message);
-      throw error;
-    }
+    const text = this.extractTextFromCandidate(data);
+    if (!text) throw new Error('Resposta vazia da API no chat');
+    return text;
   }
 
   /**
-   * Gera áudio (TTS) usando o modelo de voz
+   * Gera áudio (TTS) escolhendo automaticamente entre:
+   * - gemini-3.8-flash-tts (narração expressiva / textos longos)
+   * - gemini-3.8-flash-lite-tts (respostas curtas e leitura instantânea)
+   * Retorna base64 do áudio gerado.
    */
   async generateSpeech(text, options = {}) {
     const {
       voice = 'Aoede',
-      model = 'gemini-2.5-flash-preview-tts'
+      model = null,
+      quality = 'auto',
     } = options;
 
-    // Delay inicial para evitar sobrecarga
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    const ttsChain = resolveTTSModelChain({ text, quality, model });
 
     const payload = {
-      contents: [{ parts: [{ text }] }],
+      contents: [{ role: 'user', parts: [{ text }] }],
       generationConfig: {
-        responseModalities: ["AUDIO"],
+        responseModalities: ['AUDIO'],
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: {
-              voiceName: voice
-            }
-          }
-        }
-      }
+              voiceName: voice,
+            },
+          },
+        },
+      },
     };
 
-    const data = await this.request(model, payload, { maxRetries: 5 });
-    const audioData = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    let lastError = null;
+    for (const candidateModel of ttsChain) {
+      try {
+        this.reportStatus('tts', `Narrando com ${getModelDisplayName(candidateModel)}...`, {
+          model: candidateModel,
+        });
+        const data = await this.request(candidateModel, payload, {
+          maxRetries: 2,
+          initialDelay: 1000,
+          apiVersion: 'v1beta',
+        });
 
-    if (!audioData) {
-      throw new Error('Nenhum áudio recebido da API');
+        const audioPart = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+        const audioData = audioPart?.inlineData?.data;
+        const mimeType = audioPart?.inlineData?.mimeType || 'audio/L16;rate=24000';
+
+        if (audioData) {
+          this.lastUsedModel = candidateModel;
+          if (options.returnMeta) {
+            return { audioData, mimeType, model: candidateModel };
+          }
+          return audioData;
+        }
+      } catch (err) {
+        lastError = err;
+        console.warn(`[GeminiService] TTS falhou em ${candidateModel}:`, err.message);
+      }
     }
 
-    return audioData;
+    throw lastError || new Error('Nenhum áudio recebido da API');
+  }
+
+  /**
+   * Gera um ObjectURL pronto para reprodução em elemento <audio> usando os modelos TTS do Gemini.
+   */
+  async generateSpeechAudioUrl(text, options = {}) {
+    const result = await this.generateSpeech(text, { ...options, returnMeta: true });
+    const { audioData, mimeType, model } = result;
+
+    if (mimeType && !mimeType.toLowerCase().includes('l16') && !mimeType.toLowerCase().includes('pcm')) {
+      const binary = atob(audioData);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mimeType });
+      return { url: URL.createObjectURL(blob), mimeType, model };
+    }
+
+    const rateMatch = String(mimeType || '').match(/rate=(\d+)/i);
+    const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
+    const url = this.pcmToWav(audioData, sampleRate);
+    return { url, mimeType: 'audio/wav', model };
+  }
+
+  /**
+   * Transcreve um arquivo ou Blob de áudio usando gemini-3.5-transcribe
+   * com fallback automático para gemini-3.8-flash multimodal.
+   */
+  async transcribeAudio(audioInput, options = {}) {
+    if (!this.apiKey) {
+      throw new Error('Chave de API não informada.');
+    }
+
+    const {
+      language = 'pt-BR',
+      prompt = `Transcreva fielmente o áudio em ${language} com pontuação natural e clara. Retorne apenas a transcrição.`,
+    } = options;
+
+    let base64Data = '';
+    let mimeType = options.mimeType || 'audio/webm';
+
+    if (audioInput instanceof Blob) {
+      base64Data = await blobToBase64(audioInput);
+      mimeType = options.mimeType || audioInput.type || 'audio/webm';
+    } else if (typeof audioInput === 'string') {
+      base64Data = audioInput;
+    } else if (audioInput && typeof audioInput === 'object' && audioInput.base64) {
+      base64Data = audioInput.base64;
+      mimeType = audioInput.mimeType || mimeType;
+    } else {
+      throw new Error('Entrada de áudio inválida para transcrição.');
+    }
+
+    // Remove parâmetros extras como ";codecs=opus" que alguns endpoints rejeitam no inlineData
+    const cleanMime = String(mimeType).split(';')[0].trim() || 'audio/webm';
+
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: prompt },
+            {
+              inlineData: {
+                mimeType: cleanMime,
+                data: base64Data,
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const transcribeChain = [GEMINI_MODELS.TRANSCRIBE_35, GEMINI_MODELS.FLASH_38];
+    let lastError = null;
+
+    for (const candidateModel of transcribeChain) {
+      try {
+        this.reportStatus('transcribe', `Transcrevendo com ${getModelDisplayName(candidateModel)}...`, {
+          model: candidateModel,
+        });
+
+        const data = await this.request(candidateModel, payload, {
+          maxRetries: 1,
+          initialDelay: 1000,
+          apiVersion: 'v1beta',
+        });
+
+        const text = this.extractTextFromCandidate(data).trim();
+        if (text) {
+          return { text, model: candidateModel };
+        }
+      } catch (err) {
+        lastError = err;
+        console.warn(`[GeminiService] Transcrição falhou em ${candidateModel}:`, err.message);
+      }
+    }
+
+    throw lastError || new Error('Não foi possível transcrever o áudio.');
+  }
+
+  /**
+   * Cria sessão bidirecional de conversa por voz em tempo real (gemini-4-live)
+   */
+  createLiveVoiceSession(options = {}) {
+    return createLiveVoiceSession({
+      apiKey: this.apiKey,
+      ...options,
+    });
+  }
+
+  /**
+   * Cria sessão de tradução simultânea fala-para-fala (gemini-4-live-translate)
+   */
+  createLiveTranslateSession(options = {}) {
+    return createLiveTranslateSession({
+      apiKey: this.apiKey,
+      ...options,
+    });
+  }
+
+  /**
+   * Cria sessão de transcrição ao vivo em tempo real (gemini-3.5-transcribe-live)
+   */
+  createLiveTranscriptionSession(options = {}) {
+    return createLiveTranscriptionSession({
+      apiKey: this.apiKey,
+      ...options,
+    });
   }
 
   /**
@@ -363,7 +817,11 @@ class GeminiService {
     Gere 50 palavras para garantir que eu tenha um bom pool para o jogo.`;
 
     try {
-      const text = await this.generateText(prompt, { temperature: 0.9, maxOutputTokens: 2000 }); // More tokens for more words
+      const text = await this.generateText(prompt, {
+        temperature: 0.9,
+        maxOutputTokens: 2000,
+        taskType: 'hangman_words',
+      }); // More tokens for more words
       console.log("Gemini Hangman Raw Response:", text); // Debug log
 
       let words = [];
@@ -433,7 +891,11 @@ class GeminiService {
     - Máximo 15 palavras.`;
 
     try {
-      const text = await this.generateText(prompt, { temperature: 0.8, maxOutputTokens: 100 });
+      const text = await this.generateText(prompt, {
+        temperature: 0.8,
+        maxOutputTokens: 100,
+        taskType: 'hangman_hint',
+      });
       return text.trim();
     } catch (e) {
       console.error("Erro ao gerar dica da forca:", e);
@@ -483,7 +945,8 @@ class GeminiService {
     try {
       const text = await this.generateText(prompt, {
         temperature: 0.8,
-        responseMimeType: "application/json"
+        responseMimeType: "application/json",
+        taskType: 'connect_dots',
       });
 
       // Use centralized safe parser
@@ -741,7 +1204,13 @@ class GeminiService {
     `;
 
     try {
-      const text = await this.generateText(prompt, { temperature: 0.7, responseMimeType: "application/json", maxOutputTokens: 8192 });
+      const text = await this.generateText(prompt, {
+        model: options.model,
+        taskType: 'rpg_full',
+        temperature: 0.7,
+        responseMimeType: "application/json",
+        maxOutputTokens: 8192,
+      });
       const parsed = safeJSONParse(text);
       const normalized = normalizeRPGData(parsed);
       if (normalized && normalized.etapas && normalized.etapas.length > 0) {
@@ -786,7 +1255,13 @@ class GeminiService {
           }
         }
       `;
-      const fallbackText = await this.generateText(fallbackPrompt, { temperature: 0.7, responseMimeType: "application/json", maxOutputTokens: 4096 });
+      const fallbackText = await this.generateText(fallbackPrompt, {
+        model: options.model,
+        taskType: 'rpg_full',
+        temperature: 0.7,
+        responseMimeType: "application/json",
+        maxOutputTokens: 4096,
+      });
       const fallbackParsed = safeJSONParse(fallbackText);
       const fallbackNormalized = normalizeRPGData(fallbackParsed);
       if (fallbackNormalized && fallbackNormalized.etapas && fallbackNormalized.etapas.length > 0) {
@@ -898,7 +1373,7 @@ class GeminiService {
   /**
    * Gera perguntas para a Roleta Pedagógica baseadas em um tema e lista de nomes
    */
-  async generateRouletteQuestions(topic, namesText, lessonDetails, difficultyLabel = 'Média') {
+  async generateRouletteQuestions(topic, namesText, lessonDetails, difficultyLabel = 'Média', options = {}) {
     const namesList = namesText.split('\n').map(n => n.trim()).filter(n => n);
     if (namesList.length === 0) return [];
     
@@ -943,7 +1418,9 @@ Exemplo de retorno esperado:
 IMPORTANTE: Retorne APENAS o JSON (array de 20 objetos), sem markdown (\`\`\`json) ou explicações adicionais.`;
 
     try {
-      const text = await this.generateText(prompt, { 
+      const text = await this.generateText(prompt, {
+        model: options.model,
+        taskType: 'roulette_questions',
         responseMimeType: "application/json",
         maxOutputTokens: 8192,
         temperature: 0.8
@@ -1019,7 +1496,135 @@ IMPORTANTE: Retorne APENAS o JSON (array de 20 objetos), sem markdown (\`\`\`jso
   }
 
   /**
-   * Gera imagem utilizando os modelos disponíveis no Google AI Studio (Gemini Multimodal ou Imagen)
+   * Extrai e sanitiza um SVG completo (ou repara fechamento caso tenha sido truncado).
+   */
+  extractAndRepairSVG(rawText, dims = { w: 400, h: 300 }) {
+    const cleaned = String(rawText || '')
+      .replace(/```(?:svg|xml|html)?/gi, '')
+      .replace(/```/g, '')
+      .trim();
+
+    let svgCode = '';
+    const completeMatch = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
+    if (completeMatch) {
+      svgCode = completeMatch[0];
+    } else {
+      const startIdx = cleaned.search(/<svg\b/i);
+      if (startIdx === -1) return null;
+
+      let partial = cleaned.slice(startIdx);
+      // Remove qualquer tag incompleta cortada no final
+      const lastCloseBracket = partial.lastIndexOf('>');
+      if (lastCloseBracket === -1) return null;
+      partial = partial.slice(0, lastCloseBracket + 1);
+
+      // Fecha blocos <defs> ou <g> abertos antes de encerrar </svg>
+      const openDefs = (partial.match(/<defs\b[^>]*>/gi) || []).length;
+      const closeDefs = (partial.match(/<\/defs>/gi) || []).length;
+      for (let i = 0; i < Math.max(0, openDefs - closeDefs); i++) {
+        partial += '</defs>';
+      }
+
+      const openG = (partial.match(/<g\b[^>]*>/gi) || []).length;
+      const closeG = (partial.match(/<\/g>/gi) || []).length;
+      for (let i = 0; i < Math.max(0, openG - closeG); i++) {
+        partial += '</g>';
+      }
+
+      svgCode = `${partial}</svg>`;
+    }
+
+    // Garante que há pelo menos algum elemento visual desenhado
+    if (!/<(path|circle|ellipse|rect|polygon|polyline|line)\b/i.test(svgCode)) {
+      return null;
+    }
+
+    svgCode = svgCode
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '');
+
+    if (!/xmlns=/.test(svgCode)) {
+      svgCode = svgCode.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    if (!/viewBox=/i.test(svgCode)) {
+      svgCode = svgCode.replace(/<svg\b/i, `<svg viewBox="0 0 ${dims.w} ${dims.h}"`);
+    }
+
+    return svgCode;
+  }
+
+  /**
+   * Gera ilustração vetorial SVG detalhada usando modelos de texto Gemini (100% Free Tier).
+   * Usa gemini-3.8-flash com maxOutputTokens amplo para não truncar em MAX_TOKENS.
+   */
+  async generateVectorIllustrationSVG(prompt, options = {}) {
+    const {
+      isColoringPage = false,
+      aspectRatio = '4:3',
+    } = options;
+
+    const dims =
+      aspectRatio === '1:1'
+        ? { w: 400, h: 400 }
+        : aspectRatio === '16:9'
+          ? { w: 480, h: 270 }
+          : { w: 400, h: 300 };
+
+    const styleDirective = isColoringPage
+      ? `ESTILO: Desenho infantil para colorir em PRETO E BRANCO (line art limpo).
+- Fundo branco (#FFFFFF).
+- Apenas contornos pretos nítidos (#111827), stroke-width entre 2.5 e 4, stroke-linecap="round", stroke-linejoin="round".
+- SEM preenchimentos coloridos, SEM gradientes escuros (use fill="none" ou fill="#FFFFFF").`
+      : `ESTILO: Ilustração vetorial vibrante de card colecionável didático.
+- Use <defs> com 2 a 4 gradientes harmoniosos (fundo cênico + elemento principal centralizado em destaque).
+- Cores vivas, formas expressivas e estética limpa de livro/jogo educativo.`;
+
+    const svgPrompt = `Crie uma ilustração vetorial SVG limpa, reconhecível e completa representando: "${prompt}".
+
+${styleDirective}
+
+REGRAS ESTRITAS:
+1. Retorne APENAS o código SVG começando com <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.w} ${dims.h}" width="${dims.w}" height="${dims.h}"> e terminando com </svg>.
+2. Sem markdown (\`\`\`), sem explicações e sem tags <text>.
+3. Seja conciso e completo: use entre 20 e 45 formas vetoriais bem desenhadas (<path>, <circle>, <ellipse>, <rect>, <polygon>) com coordenadas inteiras (no máximo ~100 linhas) para garantir o fechamento </svg>.
+4. Nunca use <script>, <foreignObject> ou links externos.`;
+
+    this.reportStatus('generating_image', 'Desenhando ilustração vetorial com Gemini 3.8 Flash (Free Tier)...', {
+      model: GEMINI_MODELS.FLASH_38,
+    });
+
+    const raw = await this.generateText(svgPrompt, {
+      model: AUTO_MODEL_ID,
+      taskType: 'vector_svg',
+      temperature: 0.55,
+      maxOutputTokens: 8192,
+      thinkingLevel: 'low',
+    });
+
+    const svgCode = this.extractAndRepairSVG(raw, dims);
+    if (!svgCode) {
+      throw new Error('Não foi possível montar a ilustração vetorial.');
+    }
+
+    // Codifica UTF-8 para Base64 de forma segura no navegador
+    const utf8Bytes = new TextEncoder().encode(svgCode);
+    let binary = '';
+    for (let i = 0; i < utf8Bytes.length; i++) {
+      binary += String.fromCharCode(utf8Bytes[i]);
+    }
+    const base64Svg = btoa(binary);
+
+    this.lastUsedModel = `${this.lastUsedModel || GEMINI_MODELS.FLASH_38} (SVG Free)`;
+    this.reportStatus('success', 'Ilustração vetorial gerada', { model: this.lastUsedModel });
+    return `data:image/svg+xml;base64,${base64Svg}`;
+  }
+
+  /**
+   * Gera imagem utilizando Gemini Nano Banana 2.1 (prioritário) com fallback inteligente gratuito:
+   * - Nano Banana 2.1 (quando há cota/billing ativo)
+   * - Pollinations gratuito via proxy local (artes coloridas/RPG/3D sem CORS)
+   * - Ilustração vetorial SVG pelo Gemini 4 Hydrogen / 3.8 Flash (100% Free Tier, ideal para colorir e fallback final)
    */
   async generateImageWithImagen(prompt, options = {}) {
     if (!this.apiKey) {
@@ -1027,73 +1632,238 @@ IMPORTANTE: Retorne APENAS o JSON (array de 20 objetos), sem markdown (\`\`\`jso
     }
 
     const {
-      isColoringPage = false
+      isColoringPage = false,
+      aspectRatio = '1:1',
+      imageSize = '1K',
+      rawPrompt = false,
     } = options;
 
     // Se for modo de economia de tinta / colorir, ajusta o prompt para traço preto e branco limpo
     const adjustedPrompt = isColoringPage
       ? `Clean coloring book page for children, black and white line art only, bold outlines, no shading, no gradient, pure white background, cute cartoon style: ${prompt}`
-      : `${prompt}, clean white background, high quality storybook style, minimal dark ink`;
+      : rawPrompt
+        ? prompt
+        : `${prompt}, clean white background, high quality storybook style, minimal dark ink`;
 
-    // 1ª Tentativa: Gemini Multimodal Image Generation (nativo da API Gemini v1beta)
-    try {
-      this.reportStatus('generating_image', 'Desenhando ilustração com a IA...');
-      const endpointGemini = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp-image-generation:generateContent?key=${this.apiKey}`;
-      
-      const res = await fetch(endpointGemini, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: adjustedPrompt }] }],
-          generationConfig: {
-            responseModalities: ["TEXT", "IMAGE"]
-          }
-        })
-      });
+    let quotaExhausted = Date.now() < this._nanoBananaQuotaCooldownUntil;
 
-      if (res.ok) {
-        const data = await res.json();
-        const candidateParts = data?.candidates?.[0]?.content?.parts || [];
-        for (const part of candidateParts) {
-          if (part.inlineData?.data) {
-            const mime = part.inlineData.mimeType || 'image/png';
-            return `data:${mime};base64,${part.inlineData.data}`;
+    // 1ª Tentativa: Gemini Nano Banana 2.1 (nativo multimodal v1beta)
+    if (!quotaExhausted) {
+      try {
+        this.reportStatus('generating_image', `Desenhando ilustração com ${getModelDisplayName(GEMINI_MODELS.IMAGE_NANO_BANANA)}...`, {
+          model: GEMINI_MODELS.IMAGE_NANO_BANANA,
+        });
+        const endpointNanoBanana = `${API_ROOT}/v1beta/models/${GEMINI_MODELS.IMAGE_NANO_BANANA}:generateContent`;
+
+        const res = await fetch(endpointNanoBanana, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: adjustedPrompt }] }],
+            generationConfig: {
+              responseModalities: ['TEXT', 'IMAGE'],
+              imageConfig: {
+                aspectRatio,
+                imageSize,
+              },
+            },
+          }),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          const candidateParts = data?.candidates?.[0]?.content?.parts || [];
+          for (const part of candidateParts) {
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType || 'image/png';
+              this.lastUsedModel = GEMINI_MODELS.IMAGE_NANO_BANANA;
+              this.reportStatus('success', 'Ilustração gerada', { model: GEMINI_MODELS.IMAGE_NANO_BANANA });
+              return `data:${mime};base64,${part.inlineData.data}`;
+            }
           }
+        } else {
+          if (res.status === 429) {
+            quotaExhausted = true;
+            this._nanoBananaQuotaCooldownUntil = Date.now() + 5 * 60 * 1000;
+          }
+          const errText = await res.text().catch(() => '');
+          console.warn('[GeminiService] gemini-nano-banana-2.1 retornou status', res.status, errText.slice(0, 220));
+        }
+      } catch (e) {
+        console.warn('[GeminiService] Falha na rota gemini-nano-banana-2.1:', e);
+      }
+    }
+
+    // 2ª Tentativa: Fallback Imagen 4 / Imagen 3 predict (pula se já retornou 429 Free Tier para não atrasar)
+    if (!quotaExhausted) {
+      const imagenModels = ['imagen-4.0-generate-001', 'imagen-3.0-generate-002'];
+      for (const imagenModel of imagenModels) {
+        try {
+          const endpointImagen = `${API_ROOT}/v1beta/models/${imagenModel}:predict`;
+          const res = await fetch(endpointImagen, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': this.apiKey,
+            },
+            body: JSON.stringify({
+              instances: [{ prompt: adjustedPrompt }],
+              parameters: { sampleCount: 1, aspectRatio },
+            }),
+          });
+
+          if (res.ok) {
+            const data = await res.json();
+            const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
+            if (b64) {
+              const mime = data?.predictions?.[0]?.mimeType || 'image/png';
+              this.lastUsedModel = imagenModel;
+              this.reportStatus('success', 'Ilustração gerada', { model: imagenModel });
+              return `data:${mime};base64,${b64}`;
+            }
+          }
+        } catch (e) {
+          console.warn(`[GeminiService] Falha na rota ${imagenModel} predict:`, e);
         }
       }
-    } catch (e) {
-      console.warn('[GeminiService] Falha na rota nativa multimodal:', e);
     }
 
-    // 2ª Tentativa: Endpoint Imagen 3 predict
-    try {
-      const endpointImagen = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${this.apiKey}`;
-      const res = await fetch(endpointImagen, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          instances: [{ prompt: adjustedPrompt }],
-          parameters: { sampleCount: 1, aspectRatio: '1:1' }
-        })
-      });
+    // 3ª Tentativa (Fallback Gratuito Automático):
+    // - Para modo Colorir (traço P&B): gera SVG limpo via Gemini Free Tier primeiro
+    // - Para artes coloridas (RPG / Didática / 3D): tenta Pollinations via proxy local (se fora de cooldown) e cai para SVG Gemini se indisponível
+    if (!isColoringPage && Date.now() >= this._freeImageCooldownUntil) {
+      try {
+        this.reportStatus('generating_image', 'Nano Banana sem cota gratuita — gerando imagem no modo gratuito...');
+        const proxyResp = await fetch('/api/free-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: adjustedPrompt, aspectRatio }),
+        });
 
-      if (res.ok) {
-        const data = await res.json();
-        const b64 = data?.predictions?.[0]?.bytesBase64Encoded;
-        if (b64) return `data:image/jpeg;base64,${b64}`;
+        if (proxyResp.ok) {
+          const proxyData = await proxyResp.json();
+          if (proxyData?.dataUrl) {
+            this.lastUsedModel = 'pollinations-free';
+            this.reportStatus('success', 'Imagem gerada (Modo Gratuito)', { model: 'pollinations-free' });
+            return proxyData.dataUrl;
+          }
+        } else {
+          this._freeImageCooldownUntil = Date.now() + 3 * 60 * 1000;
+        }
+      } catch (freeErr) {
+        this._freeImageCooldownUntil = Date.now() + 3 * 60 * 1000;
+        console.warn('[GeminiService] Proxy gratuito Pollinations indisponível, usando SVG Gemini Free Tier:', freeErr.message);
       }
-    } catch (e) {
-      console.warn('[GeminiService] Falha na rota Imagen 3 predict:', e);
     }
 
-    // Se a chave não tiver cota de imagem habilitada no Google AI Studio, usamos ilustração em traço limpo
-    throw new Error('A sua chave de API não possui permissão ativa para geração de novas imagens no Google AI Studio. Use as ilustrações limpas integradas!');
+    // 4ª Tentativa (Fallback Garantido 100% Free Tier): Ilustração vetorial SVG gerada pela cadeia resiliente Gemini
+    try {
+      return await this.generateVectorIllustrationSVG(prompt, {
+        isColoringPage,
+        aspectRatio,
+      });
+    } catch (svgErr) {
+      console.warn('[GeminiService] Cadeia SVG Gemini indisponível (503), usando ilustração temática local:', svgErr.message);
+      return this.buildLocalFallbackCardSVG(prompt, { isColoringPage, aspectRatio });
+    }
+  }
+
+  /**
+   * Ilustração vetorial temática local de contingência (garante 0% de quebra
+   * mesmo quando os servidores remotos de imagem e texto retornam 503 simultaneamente).
+   */
+  buildLocalFallbackCardSVG(prompt = '', options = {}) {
+    const { isColoringPage = false, aspectRatio = '4:3' } = options;
+    const dims =
+      aspectRatio === '1:1'
+        ? { w: 400, h: 400 }
+        : aspectRatio === '16:9'
+          ? { w: 480, h: 270 }
+          : { w: 400, h: 300 };
+
+    const lower = String(prompt || '').toLowerCase();
+    const cx = dims.w / 2;
+    const cy = dims.h / 2;
+
+    let palette = ['#1e3a8a', '#3b82f6', '#fbbf24', '#f8fafc'];
+    let motif = 'spark';
+    if (/(planeta|space|espaco|espaço|sol|lua|estrela|galax|marte|terra|saturn)/i.test(lower)) {
+      palette = ['#0f172a', '#312e81', '#f59e0b', '#38bdf8'];
+      motif = 'space';
+    } else if (/(planta|folha|floresta|fotoss|celula|célula|biolog|nature|arvore|árvore|animal)/i.test(lower)) {
+      palette = ['#064e3b', '#10b981', '#a7f3d0', '#fde047'];
+      motif = 'nature';
+    } else if (/(matemat|frac|fraç|numero|número|geometr|omasp|equa|álgebra|algebra|calcul)/i.test(lower)) {
+      palette = ['#1e1b4b', '#4f46e5', '#f59e0b', '#38bdf8'];
+      motif = 'math';
+    } else if (/(hist[óo]r|castelo|medieval|drag|rpg|heroi|herói|guerreir|espada|escudo)/i.test(lower)) {
+      palette = ['#450a0a', '#b91c1c', '#fbbf24', '#fed7aa'];
+      motif = 'rpg';
+    }
+
+    const stroke = isColoringPage ? '#111827' : palette[3];
+    const bg = isColoringPage
+      ? `<rect width="${dims.w}" height="${dims.h}" fill="#ffffff"/>`
+      : `<defs>
+          <linearGradient id="bgG" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="${palette[0]}"/>
+            <stop offset="100%" stop-color="${palette[1]}"/>
+          </linearGradient>
+          <radialGradient id="glowG" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="${palette[2]}" stop-opacity="0.45"/>
+            <stop offset="100%" stop-color="${palette[2]}" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="${dims.w}" height="${dims.h}" fill="url(#bgG)"/>
+        <circle cx="${cx}" cy="${cy}" r="${Math.min(dims.w, dims.h) * 0.42}" fill="url(#glowG)"/>`;
+
+    let shape = '';
+    if (motif === 'space') {
+      shape = `
+        <circle cx="${cx}" cy="${cy}" r="58" fill="${isColoringPage ? '#ffffff' : palette[2]}" stroke="${stroke}" stroke-width="4"/>
+        <ellipse cx="${cx}" cy="${cy}" rx="98" ry="24" fill="none" stroke="${isColoringPage ? '#111827' : palette[3]}" stroke-width="5" transform="rotate(-18 ${cx} ${cy})"/>
+        <circle cx="${cx - 110}" cy="${cy - 65}" r="5" fill="${stroke}"/>
+        <circle cx="${cx + 120}" cy="${cy - 55}" r="4" fill="${stroke}"/>
+        <circle cx="${cx + 95}" cy="${cy + 75}" r="6" fill="${stroke}"/>`;
+    } else if (motif === 'nature') {
+      shape = `
+        <path d="M ${cx} ${cy + 75} C ${cx - 80} ${cy + 30}, ${cx - 70} ${cy - 60}, ${cx} ${cy - 80} C ${cx + 70} ${cy - 60}, ${cx + 80} ${cy + 30}, ${cx} ${cy + 75} Z" fill="${isColoringPage ? '#ffffff' : palette[2]}" stroke="${stroke}" stroke-width="4"/>
+        <line x1="${cx}" y1="${cy + 85}" x2="${cx}" y2="${cy - 50}" stroke="${stroke}" stroke-width="4" stroke-linecap="round"/>
+        <line x1="${cx}" y1="${cy + 15}" x2="${cx - 32}" y2="${cy - 10}" stroke="${stroke}" stroke-width="3" stroke-linecap="round"/>
+        <line x1="${cx}" y1="${cy - 10}" x2="${cx + 32}" y2="${cy - 32}" stroke="${stroke}" stroke-width="3" stroke-linecap="round"/>`;
+    } else if (motif === 'math') {
+      shape = `
+        <circle cx="${cx}" cy="${cy}" r="68" fill="${isColoringPage ? '#ffffff' : 'rgba(255,255,255,0.12)'}" stroke="${stroke}" stroke-width="3" stroke-dasharray="6 6"/>
+        <polygon points="${cx},${cy - 62} ${cx + 58},${cy + 42} ${cx - 58},${cy + 42}" fill="${isColoringPage ? '#ffffff' : palette[2]}" stroke="${stroke}" stroke-width="4" stroke-linejoin="round"/>
+        <circle cx="${cx}" cy="${cy + 8}" r="18" fill="${isColoringPage ? '#ffffff' : palette[3]}" stroke="${stroke}" stroke-width="3"/>`;
+    } else if (motif === 'rpg') {
+      shape = `
+        <path d="M ${cx} ${cy - 78} L ${cx + 64} ${cy - 44} L ${cx + 52} ${cy + 32} L ${cx} ${cy + 82} L ${cx - 52} ${cy + 32} L ${cx - 64} ${cy - 44} Z" fill="${isColoringPage ? '#ffffff' : palette[2]}" stroke="${stroke}" stroke-width="5" stroke-linejoin="round"/>
+        <polygon points="${cx},${cy - 36} ${cx + 12},${cy - 6} ${cx + 42},${cy - 6} ${cx + 18},${cy + 14} ${cx + 26},${cy + 44} ${cx},${cy + 26} ${cx - 26},${cy + 44} ${cx - 18},${cy + 14} ${cx - 42},${cy - 6} ${cx - 12},${cy - 6}" fill="${isColoringPage ? '#ffffff' : palette[0]}" stroke="${stroke}" stroke-width="2.5"/>`;
+    } else {
+      shape = `
+        <circle cx="${cx}" cy="${cy}" r="64" fill="${isColoringPage ? '#ffffff' : 'rgba(255,255,255,0.14)'}" stroke="${stroke}" stroke-width="3"/>
+        <polygon points="${cx},${cy - 68} ${cx + 18},${cy - 18} ${cx + 68},${cy} ${cx + 18},${cy + 18} ${cx},${cy + 68} ${cx - 18},${cy + 18} ${cx - 68},${cy} ${cx - 18},${cy - 18}" fill="${isColoringPage ? '#ffffff' : palette[2]}" stroke="${stroke}" stroke-width="4" stroke-linejoin="round"/>`;
+    }
+
+    const svgCode = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.w} ${dims.h}" width="${dims.w}" height="${dims.h}">${bg}${shape}</svg>`;
+    const utf8Bytes = new TextEncoder().encode(svgCode);
+    let binary = '';
+    for (let i = 0; i < utf8Bytes.length; i++) {
+      binary += String.fromCharCode(utf8Bytes[i]);
+    }
+    this.lastUsedModel = 'local-svg-fallback';
+    this.reportStatus('success', 'Ilustração vetorial de contingência gerada', { model: 'local-svg-fallback' });
+    return `data:image/svg+xml;base64,${btoa(binary)}`;
   }
 
   /**
    * Transforma uma conversa com o Drácker em um livro infantil estruturado
    */
-  async generateStorybookFromChat(chatHistory = []) {
+  async generateStorybookFromChat(chatHistory = [], options = {}) {
     if (!this.apiKey) {
       throw new Error('Chave de API não informada.');
     }
@@ -1185,10 +1955,12 @@ FORMATO JSON ESPERADO:
 }`;
 
     try {
-      this.reportStatus('generating_storybook', 'Escrevendo Livro Infantil de 10 páginas com o Gemini...');
+      this.reportStatus('generating_storybook', 'Escrevendo Livro Infantil de 10 páginas com o Gemini 4 Hydrogen...');
       const responseText = await this.generateText(prompt, {
+        model: options.model,
+        taskType: 'storybook_10',
         temperature: 0.7,
-        maxOutputTokens: 8192
+        maxOutputTokens: 8192,
       });
 
       const parsed = safeJSONParse(responseText);
@@ -1206,7 +1978,7 @@ FORMATO JSON ESPERADO:
   /**
    * Transforma uma conversa de metodologia ativa com o Drácker em um LIVRO-GUIA DO PROFESSOR (10 páginas sequenciais com passo a passo da aula)
    */
-  async generateTeacherGuideBookFromChat(chatHistory = []) {
+  async generateTeacherGuideBookFromChat(chatHistory = [], options = {}) {
     if (!this.apiKey) {
       throw new Error('Chave de API não informada.');
     }
@@ -1294,10 +2066,12 @@ FORMATO JSON ESPERADO:
 }`;
 
     try {
-      this.reportStatus('generating_storybook', 'Estruturando Guia de Aula de 10 passos para o professor com o Gemini...');
+      this.reportStatus('generating_storybook', 'Estruturando Guia de Aula de 10 passos com o Gemini 4 Hydrogen...');
       const responseText = await this.generateText(prompt, {
+        model: options.model,
+        taskType: 'teacher_guide_10',
         temperature: 0.6,
-        maxOutputTokens: 8192
+        maxOutputTokens: 8192,
       });
 
       const parsed = safeJSONParse(responseText);
@@ -1317,7 +2091,7 @@ FORMATO JSON ESPERADO:
    * - Páginas 1 a 10: A História Infantil Ilustrada completa
    * - Páginas 11 a 20: O Guia Prático de Metodologia Ativa para o Professor
    */
-  async generateFullStoryAndGuideBookFromChat(chatHistory = []) {
+  async generateFullStoryAndGuideBookFromChat(chatHistory = [], options = {}) {
     if (!this.apiKey) {
       throw new Error('Chave de API não informada.');
     }
@@ -1417,10 +2191,12 @@ FORMATO JSON ESPERADO:
 }`;
 
     try {
-      this.reportStatus('generating_storybook', 'Produzindo Edição Mestre de 20 páginas (10 de História + 10 de Metodologia)...');
+      this.reportStatus('generating_storybook', 'Produzindo Edição Mestre de 20 páginas com o Gemini 4 Hydrogen...');
       const responseText = await this.generateText(prompt, {
+        model: options.model,
+        taskType: 'storybook_master_20',
         temperature: 0.7,
-        maxOutputTokens: 8192
+        maxOutputTokens: 16384,
       });
 
       const parsed = safeJSONParse(responseText);

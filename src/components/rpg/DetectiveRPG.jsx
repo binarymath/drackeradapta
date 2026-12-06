@@ -136,7 +136,7 @@ const buildConnectedRPGFinale = (data, topic, victoryText) => {
 };
 
 export function DetectiveRPG({ topic, context, isFullWidth }) {
-    const { geminiService, apiKeyStatus, setShowSettings } = useGemini();
+    const { geminiService, apiKeyStatus, setShowSettings, selectedModel } = useGemini();
     const { 
         activeActivity, 
         updateActivityData, 
@@ -231,7 +231,7 @@ export function DetectiveRPG({ topic, context, isFullWidth }) {
     // Cronômetro Oficial do Sistema (RouletteTimerBomb)
     const [showTimerBomb, setShowTimerBomb] = useState(false);
     const [timerBombViewMode, setTimerBombViewMode] = useState(() => {
-        try { return localStorage.getItem('preferred_rpg_timer_mode') || 'normal'; } catch(e) { return 'normal'; }
+        try { return localStorage.getItem('preferred_rpg_timer_mode') || 'minimized'; } catch(e) { return 'minimized'; }
     });
 
     // Override para visualização de capítulos bloqueados no modo professor
@@ -1231,7 +1231,11 @@ Escreva uma RESOLUÇÃO PEDAGÓGICA DETALHADA PASSO A PASSO para o professor exp
 - Divida em passos objetivos (ex: Passo 1, Passo 2, Resposta Final).
 - NUNCA inclua saudações, introduções ("Aqui está...", "Olá...") ou conclusões. Comece DIRETAMENTE pela resposta e resolução.`;
 
-            const detailedResult = await geminiService.generateText(prompt, { temperature: 0.2 });
+            const detailedResult = await geminiService.generateText(prompt, {
+                model: selectedModel,
+                taskType: 'rpg_resolution',
+                temperature: 0.2,
+            });
             if (detailedResult && detailedResult.trim()) {
                 const cleanResult = cleanDetailedResolution(detailedResult.trim());
                 const nextData = JSON.parse(JSON.stringify(currentData));
@@ -1553,7 +1557,8 @@ Escreva uma RESOLUÇÃO PEDAGÓGICA DETALHADA PASSO A PASSO para o professor exp
                     customLore,
                     stageCount,
                     isIndividual: participationMode === 'class_students',
-                    participationMode
+                    participationMode,
+                    model: selectedModel
                 }
             );
 
@@ -4231,19 +4236,40 @@ Escreva uma RESOLUÇÃO PEDAGÓGICA DETALHADA PASSO A PASSO para o professor exp
                         )}
 
                         {/* Botão Cronômetro Bomba do Sistema */}
-                        <button
-                            type="button"
-                            onClick={() => setShowTimerBomb(prev => !prev)}
-                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all border shadow-xs cursor-pointer ${
-                                showTimerBomb 
-                                ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-sm font-black' 
-                                : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
-                            }`}
-                            title="Acoplar Cronômetro Bomba Oficial do Sistema"
-                        >
-                            <span className="text-sm">💣</span>
-                            <span>{showTimerBomb ? 'Ocultar Cronômetro' : 'Cronômetro'}</span>
-                        </button>
+                        <div className="flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => setShowTimerBomb(prev => !prev)}
+                                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all border shadow-xs cursor-pointer ${
+                                    showTimerBomb 
+                                    ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-sm font-black' 
+                                    : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
+                                }`}
+                                title="Exibir ou ocultar Cronômetro Oficial do Sistema"
+                            >
+                                <span className="text-sm">💣</span>
+                                <span>{showTimerBomb ? 'Ocultar Cronômetro' : 'Cronômetro'}</span>
+                            </button>
+
+                            {showTimerBomb && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const nextMode = timerBombViewMode === 'minimized' ? 'docked' : 'minimized';
+                                        setTimerBombViewMode(nextMode);
+                                        try { localStorage.setItem('preferred_rpg_timer_mode', nextMode); } catch(e) {}
+                                    }}
+                                    className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-xs transition-all border shadow-xs cursor-pointer ${
+                                        timerBombViewMode === 'minimized'
+                                            ? 'bg-indigo-600 text-white border-indigo-700'
+                                            : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-50'
+                                    }`}
+                                    title={timerBombViewMode === 'minimized' ? 'Voltar o cronômetro para o lugar fixo no topo' : 'Tirar do lugar fixo e deixar minimizado flutuante na tela'}
+                                >
+                                    <span>{timerBombViewMode === 'minimized' ? '📌 Fixar no Topo' : '🪟 Flutuar na Tela'}</span>
+                                </button>
+                            )}
+                        </div>
 
                         {/* Gerenciador de Mídias das Cenas */}
                         <button
@@ -4272,9 +4298,9 @@ Escreva uma RESOLUÇÃO PEDAGÓGICA DETALHADA PASSO A PASSO para o professor exp
                     </div>
                 </div>
 
-                {/* Cronômetro Oficial do Sistema Acoplado */}
+                {/* Cronômetro Oficial do Sistema (Acoplado ou Flutuante na Tela) */}
                 {showTimerBomb && (
-                    <div className="w-full animate-fade-in">
+                    <div className={timerBombViewMode === 'minimized' || timerBombViewMode === 'maximized' ? 'contents' : 'w-full animate-fade-in'}>
                         <RouletteTimerBomb
                             className="w-full"
                             isDocked={true}

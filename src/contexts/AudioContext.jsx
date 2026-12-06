@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useState, useCallback } from 'react';
 import { useAudioNarration } from '../hooks/useAudioNarration';
 import { useGemini } from './GeminiContext';
 
@@ -17,8 +17,16 @@ export const AudioProvider = ({ children }) => {
 
     const [showVoiceSettings, setShowVoiceSettings] = useState(false);
     const [showAudioRecorder, setShowAudioRecorder] = useState(false);
+    const [showLiveVoice, setShowLiveVoice] = useState(false);
+    const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
+    const [chatLiveVoiceTrigger, setChatLiveVoiceTrigger] = useState(0);
 
-    // We use the existing hook, forcing it to use the service from context
+    const triggerChatLiveVoice = useCallback(() => {
+        setShowLiveVoice(false);
+        setChatLiveVoiceTrigger((prev) => prev + 1);
+    }, []);
+
+    // Mantém compatibilidade com hooks internos de narração
     const audio = useAudioNarration(geminiService);
 
     return (
@@ -27,7 +35,13 @@ export const AudioProvider = ({ children }) => {
             showVoiceSettings,
             setShowVoiceSettings,
             showAudioRecorder,
-            setShowAudioRecorder
+            setShowAudioRecorder,
+            showLiveVoice,
+            setShowLiveVoice,
+            isLiveVoiceActive,
+            setIsLiveVoiceActive,
+            chatLiveVoiceTrigger,
+            triggerChatLiveVoice
         }}>
             {children}
         </AudioContext.Provider>

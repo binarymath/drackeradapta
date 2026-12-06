@@ -9,7 +9,7 @@ import { useGemini } from '../../contexts/GeminiContext';
 import { safeJSONParse } from '../../utils/jsonUtils';
 
 export const FractionsAIModal = ({ isOpen, onClose, onConfirm, initialCount = 6 }) => {
-    const { geminiService, apiKey } = useGemini();
+    const { geminiService, apiKey, selectedModel } = useGemini();
     const [gradeLevel, setGradeLevel] = useState('6º Ano - Ensino Fundamental');
     const [focusType, setFocusType] = useState('misto');
     const [themeContext, setThemeContext] = useState('culinaria');
@@ -35,7 +35,10 @@ export const FractionsAIModal = ({ isOpen, onClose, onConfirm, initialCount = 6 
             }
 
             const prompt = buildFractionsPrompt(gradeLevel, focusType, themeContext, questionCount, customInstructions);
-            const raw = await geminiService.generateText(prompt);
+            const raw = await geminiService.generateText(prompt, {
+                model: selectedModel,
+                taskType: 'fractions',
+            });
             const parsed = safeJSONParse(raw);
 
             let list = parsed?.exercises || parsed?.exercicios || parsed?.atividades || parsed?.questions || parsed?.questoes;

@@ -11,7 +11,7 @@ const StudentHistoryModalContent = ({
     onClose, 
     student,
     geminiService = null,
-    selectedModel = 'gemini-2.5-flash',
+    selectedModel = 'auto',
     topic = '',
     currentClass = null,
     onUpdateStudent = null
@@ -312,7 +312,8 @@ Tom formal, acolhedor e focado no crescimento integral do aluno.
 
         try {
             const text = await geminiService.generateText(prompt, {
-                model: selectedModel || 'gemini-2.5-flash',
+                model: selectedModel || 'auto',
+                taskType: 'pedagogic_report_student',
                 temperature: 0.7
             });
             setAiReport(text.trim());

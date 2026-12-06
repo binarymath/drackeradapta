@@ -3,17 +3,64 @@ import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { Input, TextArea } from '../ui/Input';
 import { TradingCard } from './TradingCard';
-import { Plus, Trash2, Printer, Download, CheckSquare, Square, AlignLeft, AlignCenter, AlignRight, AlignJustify, ZoomIn, ZoomOut, RotateCcw, Image as ImageIcon } from 'lucide-react';
+import { Plus, Trash2, Printer, Download, CheckSquare, Square, AlignLeft, AlignCenter, AlignRight, AlignJustify, ZoomIn, ZoomOut, RotateCcw, Image as ImageIcon, Sparkles, Loader2, Wand2, Layers, ChevronDown, ChevronUp, MessageSquare } from 'lucide-react';
 import { useActivity } from '../../contexts/ActivityContext';
+import { useGemini } from '../../contexts/GeminiContext';
+import { toast } from '../ui/Toast';
 import { exportActivityToPdf } from '../../utils/pdfExportHelper';
 import { exportElementToPng } from '../../utils/imageExportHelper';
+import { STANDARDIZED_GRADE_LEVELS } from '../common/GlobalAIGeneratorPanel';
+import { TRADING_CARD_STYLES } from '../../core/prompts/tradingCardPrompt';
+import {
+    generateSingleTradingCard,
+    generateTradingCardDeck,
+    generateTradingCardField,
+} from '../../core/usecases/generateTradingCardActivity';
+
+const CARD_ART_STYLES = [
+    {
+        id: 'rpg_card',
+        label: 'Arte Card RPG (Colorida)',
+        suffix: 'vibrant collectible trading card game illustration, rich colors, dynamic lighting, high detail, centered subject, no text, no watermark, no border frame',
+    },
+    {
+        id: 'didactic',
+        label: 'Didática / Escolar',
+        suffix: 'clean educational school illustration, clear visual details, friendly colors, uncluttered background, centered subject, no text, no labels',
+    },
+    {
+        id: 'render_3d',
+        label: '3D Estilizado',
+        suffix: 'cute stylized 3D render, soft studio lighting, vibrant educational game art, centered subject, no text, no watermark',
+    },
+    {
+        id: 'coloring',
+        label: 'Colorir (Traço P&B)',
+        isColoringPage: true,
+        suffix: '',
+    },
+];
 
 
 export const TradingCardMaker = () => {
-    const { activeActivity, updateActivityData, activeTabId, addActivityTab } = useActivity();
+    const {
+        activeActivity,
+        updateActivityData,
+        activeTabId,
+        addActivityTab,
+        tabs,
+        selectActivityTab,
+        handleActivityTypeChange,
+        topic: globalTopic,
+        lessonDetails: globalLessonDetails,
+        difficulty: globalDifficulty,
+    } = useActivity();
+    const { geminiService, apiKey, selectedModel, setShowSettings } = useGemini();
     
     // Fallback data if activeActivity.tradingCardData is not set
     const savedCards = activeActivity?.tradingCardData?.cards || [];
+    const sourceChatTabId = activeActivity?.tradingCardData?.sourceChatTabId || null;
+    const lastChatSyncRef = useRef(null);
     
     const [currentCard, setCurrentCard] = useState({
         id: Date.now().toString(),
@@ -46,6 +93,24 @@ export const TradingCardMaker = () => {
     });
 
     const [isEditingList, setIsEditingList] = useState(false);
+    // Estado do gerador de imagens IA (Gemini Nano Banana 2.1)
+    const [aiImagePrompt, setAiImagePrompt] = useState('');
+    const [aiArtStyle, setAiArtStyle] = useState('rpg_card');
+    const [isGeneratingCardImage, setIsGeneratingCardImage] = useState(false);
+
+    // Estado do Assistente IA para Textos, Chamadas, Habilidades e Baralhos
+    const [showAiTextPanel, setShowAiTextPanel] = useState(true);
+    const [aiTopic, setAiTopic] = useState(() => globalTopic || '');
+    const [aiDetails, setAiDetails] = useState(() => globalLessonDetails || '');
+    const [aiGradeLevel, setAiGradeLevel] = useState(() => globalDifficulty || STANDARDIZED_GRADE_LEVELS[2].label);
+    const [aiCardStyle, setAiCardStyle] = useState('rpg');
+    const [aiSkillCount, setAiSkillCount] = useState(2);
+    const [aiDeckCount, setAiDeckCount] = useState(4);
+    const [aiIncludePalette, setAiIncludePalette] = useState(true);
+    const [aiAutoGenerateImage, setAiAutoGenerateImage] = useState(false);
+    const [isGeneratingCardText, setIsGeneratingCardText] = useState(false);
+    const [isGeneratingDeck, setIsGeneratingDeck] = useState(false);
+    const [loadingAiField, setLoadingAiField] = useState(null); // 'title_hook' | 'skills_all' | 'skill_add' | 'skill_0' | 'footer_text'
     // Mapa de ID -> quantidade de cópias para impressão (0 = desmarcado)
     const [printQuantities, setPrintQuantities] = useState({});
     const [directPrintCopies, setDirectPrintCopies] = useState(4);
@@ -124,6 +189,51 @@ export const TradingCardMaker = () => {
             return next;
         });
     }, [savedCards.length]);
+
+    // Sincroniza automaticamente o card ativo quando recebido/editado pelo Chat do Drácker
+    useEffect(() => {
+        const td = activeActivity?.tradingCardData;
+        if (!td || !td.activeCardId) return;
+        const syncToken = `${td.activeCardId}:${td.lastUpdatedFromChatAt || 0}`;
+        if (lastChatSyncRef.current === syncToken) return;
+
+        const targetCard = (td.cards || []).find((c) => c.id === td.activeCardId);
+        if (!targetCard) return;
+
+        lastChatSyncRef.current = syncToken;
+        setCurrentCard((prev) => ({
+            ...prev,
+            ...targetCard,
+            skills: targetCard.skills?.length ? targetCard.skills : [{ name: '', desc: '', val: '' }],
+        }));
+        const nextPrompt = targetCard.imagePrompt || td.activeImagePrompt || '';
+        if (nextPrompt) {
+            setAiImagePrompt(nextPrompt);
+        }
+        if (targetCard.title) {
+            setAiTopic((prev) => prev || targetCard.title);
+        }
+    }, [activeActivity?.tradingCardData]);
+
+    const handleOpenDrackerChat = () => {
+        const linkedChat =
+            sourceChatTabId &&
+            (tabs || []).find((t) => t.id === sourceChatTabId && !t.hidden);
+        if (linkedChat && selectActivityTab) {
+            selectActivityTab(linkedChat.id);
+            return;
+        }
+        const anyChat = [...(tabs || [])]
+            .reverse()
+            .find((t) => t.type === 'chat_dracker' && !t.hidden);
+        if (anyChat && selectActivityTab) {
+            selectActivityTab(anyChat.id);
+            return;
+        }
+        if (handleActivityTypeChange) {
+            handleActivityTypeChange('chat_dracker');
+        }
+    };
 
     const updateCardQuantity = (id, qty) => {
         const val = Math.max(0, Math.min(50, Number(qty) || 0));
@@ -243,30 +353,18 @@ export const TradingCardMaker = () => {
     const handleDownloadCurrentCardPng = async () => {
         const target = document.getElementById('trading-card-active-card-export');
         if (!target) return;
-        const parent = target.parentElement;
-        if (parent) parent.style.opacity = '1';
-        try {
-            const title = currentCard.title ? `Card_${currentCard.title}` : 'Trading_Card';
-            await exportElementToPng(target, title, { scale: 3 });
-        } finally {
-            if (parent) parent.style.opacity = '0';
-        }
+        const title = currentCard.title ? `Card_${currentCard.title}` : 'Trading_Card';
+        await exportElementToPng(target, title, { scale: 3, width: 320, height: 440 });
     };
 
     const handleDownloadSpecificCardPng = async (card, e) => {
         if (e) e.stopPropagation();
         setExportCardData(card);
-        await new Promise(r => setTimeout(r, 80));
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const target = document.getElementById('trading-card-specific-export');
         if (target) {
-            const parent = target.parentElement;
-            if (parent) parent.style.opacity = '1';
-            try {
-                const title = card.title ? `Card_${card.title}` : `Card_${card.id}`;
-                await exportElementToPng(target, title, { scale: 3 });
-            } finally {
-                if (parent) parent.style.opacity = '0';
-            }
+            const title = card.title ? `Card_${card.title}` : `Card_${card.id}`;
+            await exportElementToPng(target, title, { scale: 3, width: 320, height: 440 });
         }
         setExportCardData(null);
     };
@@ -274,7 +372,12 @@ export const TradingCardMaker = () => {
     // Save cards to context
     const saveToContext = (cards) => {
         if (activeTabId) {
-            updateActivityData(activeTabId, { tradingCardData: { cards } });
+            updateActivityData(activeTabId, {
+                tradingCardData: {
+                    ...(activeActivity?.tradingCardData || {}),
+                    cards,
+                },
+            });
         } else {
             // Cria uma nova aba se não houver nenhuma ativa
             addActivityTab({
@@ -370,6 +473,255 @@ export const TradingCardMaker = () => {
         setCurrentCard({ ...currentCard, skills: newSkills });
     };
 
+    const handleGenerateCardImageWithNanoBanana = async (overridePrompt = null) => {
+        if (!apiKey || !geminiService) {
+            toast('Insira sua Chave de API Gemini nas configurações para gerar imagens com o Nano Banana 2.1.');
+            setShowSettings(true);
+            return;
+        }
+
+        const styleObj = CARD_ART_STYLES.find((s) => s.id === aiArtStyle) || CARD_ART_STYLES[0];
+        const skillContext = (currentCard.skills || [])
+            .map((s) => s.name?.trim())
+            .filter(Boolean)
+            .slice(0, 2)
+            .join(', ');
+
+        const customPrompt = typeof overridePrompt === 'string' ? overridePrompt.trim() : '';
+        const subject =
+            customPrompt ||
+            aiImagePrompt.trim() ||
+            [currentCard.title?.trim(), currentCard.description?.trim(), skillContext]
+                .filter(Boolean)
+                .join(' — ');
+
+        if (!subject) {
+            toast('Digite o Nome do Card ou descreva a imagem que deseja criar.');
+            return;
+        }
+
+        const fullPrompt = styleObj.isColoringPage
+            ? `${subject}, educational trading card illustration, centered subject, no text`
+            : `${subject}, ${styleObj.suffix}`;
+
+        setIsGeneratingCardImage(true);
+        try {
+            const dataUrl = await geminiService.generateImageWithImagen(fullPrompt, {
+                isColoringPage: Boolean(styleObj.isColoringPage),
+                aspectRatio: '4:3',
+                imageSize: '1K',
+                rawPrompt: true,
+            });
+            setCurrentCard((prev) => ({
+                ...prev,
+                hideImage: false,
+                imageUrl: dataUrl,
+            }));
+            const used = geminiService.lastUsedModel || 'gemini-nano-banana-2.1';
+            const msg = used === 'gemini-nano-banana-2.1'
+                ? 'Imagem do card gerada com Gemini Nano Banana 2.1!'
+                : used === 'pollinations-free'
+                    ? 'Nano Banana sem cota gratuita — imagem criada via fallback gratuito!'
+                    : `Arte vetorial criada com ${used} (Free Tier)!`;
+            toast(msg);
+        } catch (err) {
+            console.error('[TradingCardMaker] Erro ao gerar imagem com Nano Banana 2.1:', err);
+            toast(err.message || 'Não foi possível gerar a imagem com o Nano Banana 2.1.');
+        } finally {
+            setIsGeneratingCardImage(false);
+        }
+    };
+
+    // --- GERAÇÃO DE TEXTOS, CHAMADAS, HABILIDADES E BARALHOS COM IA ---
+    const handleGenerateFullCardWithAI = async () => {
+        if (!apiKey || !geminiService) {
+            toast('Insira sua Chave de API Gemini nas configurações para gerar cards com IA.');
+            setShowSettings(true);
+            return;
+        }
+
+        const resolvedTopic = aiTopic.trim() || currentCard.title.trim();
+        if (!resolvedTopic) {
+            toast('Digite o Tema / Assunto do Card para a IA criar textos, chamadas e habilidades.');
+            return;
+        }
+
+        setIsGeneratingCardText(true);
+        try {
+            const generated = await generateSingleTradingCard({
+                geminiService,
+                model: selectedModel,
+                topic: resolvedTopic,
+                details: aiDetails.trim(),
+                gradeLevel: aiGradeLevel,
+                cardStyle: aiCardStyle,
+                skillCount: aiSkillCount,
+                includePalette: aiIncludePalette,
+            });
+
+            setCurrentCard((prev) => ({
+                ...prev,
+                title: generated.title || prev.title,
+                hp: generated.hp || prev.hp,
+                skills: generated.skills?.length ? generated.skills : prev.skills,
+                description: generated.description || prev.description,
+                ...(aiIncludePalette && generated.suggestedColors ? generated.suggestedColors : {}),
+            }));
+
+            if (generated.imagePrompt) {
+                setAiImagePrompt(generated.imagePrompt);
+            }
+
+            toast(`Card "${generated.title}" criado com IA! Você pode editar livremente ou gerar a imagem.`);
+
+            if (aiAutoGenerateImage && !currentCard.hideImage) {
+                await handleGenerateCardImageWithNanoBanana(generated.imagePrompt || generated.title);
+            }
+        } catch (err) {
+            console.error('[TradingCardMaker] Erro ao gerar card com IA:', err);
+            toast(err.message || 'Não foi possível gerar o card com IA. Tente novamente.');
+        } finally {
+            setIsGeneratingCardText(false);
+        }
+    };
+
+    const handleGenerateDeckWithAI = async () => {
+        if (!apiKey || !geminiService) {
+            toast('Insira sua Chave de API Gemini nas configurações para gerar um baralho.');
+            setShowSettings(true);
+            return;
+        }
+
+        const resolvedTopic = aiTopic.trim() || currentCard.title.trim();
+        if (!resolvedTopic) {
+            toast('Digite o Tema do Baralho (ex: Planetas do Sistema Solar, Organelas Celulares).');
+            return;
+        }
+
+        setIsGeneratingDeck(true);
+        try {
+            const deck = await generateTradingCardDeck({
+                geminiService,
+                model: selectedModel,
+                topic: resolvedTopic,
+                details: aiDetails.trim(),
+                gradeLevel: aiGradeLevel,
+                cardStyle: aiCardStyle,
+                cardCount: aiDeckCount,
+                skillCount: aiSkillCount,
+                includePalette: aiIncludePalette,
+            });
+
+            const baseTs = Date.now();
+            const createdCards = deck.map((item, idx) => ({
+                ...currentCard,
+                id: `${baseTs}-${idx}`,
+                title: item.title,
+                hp: item.hp,
+                skills: item.skills,
+                description: item.description,
+                imageUrl: '',
+                ...(aiIncludePalette && item.suggestedColors ? item.suggestedColors : {}),
+            }));
+
+            const updatedCollection = [...savedCards, ...createdCards];
+            saveToContext(updatedCollection);
+
+            // Carrega o primeiro card gerado no editor para preview imediato
+            if (createdCards[0]) {
+                setCurrentCard(createdCards[0]);
+                if (deck[0]?.imagePrompt) {
+                    setAiImagePrompt(deck[0].imagePrompt);
+                }
+            }
+
+            toast(`Baralho com ${createdCards.length} cards criado e adicionado à coleção (${Math.ceil(createdCards.length / 4)} folha(s) A4)!`);
+        } catch (err) {
+            console.error('[TradingCardMaker] Erro ao gerar baralho com IA:', err);
+            toast(err.message || 'Não foi possível gerar o baralho com IA. Tente novamente.');
+        } finally {
+            setIsGeneratingDeck(false);
+        }
+    };
+
+    const handleGenerateCardFieldWithAI = async (fieldType, options = {}) => {
+        if (!apiKey || !geminiService) {
+            toast('Insira sua Chave de API Gemini nas configurações primeiro.');
+            setShowSettings(true);
+            return;
+        }
+
+        const resolvedTopic = aiTopic.trim() || currentCard.title.trim();
+        if (!resolvedTopic && fieldType !== 'title_hook') {
+            toast('Informe o Nome do Card ou o Tema no painel de IA antes de gerar este campo.');
+            return;
+        }
+
+        const { targetSkillIndex = null, appendSkill = false } = options;
+        const fieldKey = appendSkill
+            ? 'skill_add'
+            : targetSkillIndex !== null
+                ? `skill_${targetSkillIndex}`
+                : fieldType;
+
+        setLoadingAiField(fieldKey);
+        try {
+            const result = await generateTradingCardField({
+                geminiService,
+                model: selectedModel,
+                fieldType,
+                currentCard,
+                topic: resolvedTopic || 'Conteúdo Escolar',
+                details: aiDetails.trim(),
+                gradeLevel: aiGradeLevel,
+                cardStyle: aiCardStyle,
+                skillCount: aiSkillCount,
+                targetSkillIndex,
+            });
+
+            if (fieldType === 'title_hook') {
+                setCurrentCard((prev) => ({
+                    ...prev,
+                    title: result.title || prev.title,
+                    hp: (!prev.hp || prev.hp === '100') && result.hp ? result.hp : prev.hp,
+                }));
+                toast('Chamada / Nome sugerido com IA!');
+            } else if (fieldType === 'footer_text') {
+                setCurrentCard((prev) => ({
+                    ...prev,
+                    description: result.description || prev.description,
+                }));
+                toast('Texto de rodapé criado com IA!');
+            } else if (fieldType === 'skills_all' && result.skills?.length) {
+                setCurrentCard((prev) => ({
+                    ...prev,
+                    skills: result.skills,
+                }));
+                toast(`${result.skills.length} habilidades criadas com IA!`);
+            } else if (fieldType === 'skill_single' && result.skill) {
+                if (appendSkill) {
+                    setCurrentCard((prev) => ({
+                        ...prev,
+                        skills: prev.skills.length < 9 ? [...prev.skills, result.skill] : prev.skills,
+                    }));
+                    toast(`Habilidade "${result.skill.name}" adicionada com IA!`);
+                } else if (targetSkillIndex !== null) {
+                    setCurrentCard((prev) => {
+                        const updated = [...prev.skills];
+                        updated[targetSkillIndex] = result.skill;
+                        return { ...prev, skills: updated };
+                    });
+                    toast(`Habilidade ${targetSkillIndex + 1} atualizada com IA!`);
+                }
+            }
+        } catch (err) {
+            console.error(`[TradingCardMaker] Erro ao gerar campo ${fieldType}:`, err);
+            toast(err.message || 'Falha ao gerar sugestão com IA.');
+        } finally {
+            setLoadingAiField(null);
+        }
+    };
+
     return (
         <div className="flex flex-col gap-6">
             <style>{`
@@ -445,10 +797,208 @@ export const TradingCardMaker = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                 {/* Form */}
                 <Card className="flex flex-col gap-4">
-                    <h2 className="heading-gamified text-xl">Criar Novo Card</h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="heading-gamified text-xl">Criar Novo Card</h2>
+                        <button
+                            type="button"
+                            onClick={handleOpenDrackerChat}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300/80 shadow-2xs transition-all cursor-pointer active:scale-95"
+                            title="Criar ou ajustar seus cards conversando diretamente com o Drácker no Chat"
+                        >
+                            <MessageSquare className="w-3.5 h-3.5 text-amber-700" />
+                            <span>{sourceChatTabId ? '← Voltar ao Chat do Drácker' : 'Criar Cards no Chat'}</span>
+                        </button>
+                    </div>
+
+                    {/* Painel Assistente IA para Textos, Chamadas, Habilidades e Baralhos */}
+                    <div className="rounded-2xl border-2 border-indigo-200/80 bg-gradient-to-br from-indigo-50/90 via-white to-purple-50/70 overflow-hidden shadow-xs">
+                        <button
+                            type="button"
+                            onClick={() => setShowAiTextPanel((prev) => !prev)}
+                            className="w-full px-4 py-2.5 flex items-center justify-between text-left bg-gradient-to-r from-indigo-600/10 to-purple-600/10 hover:from-indigo-600/15 hover:to-purple-600/15 transition-colors cursor-pointer"
+                        >
+                            <span className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-2">
+                                <Wand2 className="w-4 h-4 text-indigo-600" />
+                                Assistente IA • Textos, Chamadas, Habilidades & Baralho
+                            </span>
+                            {showAiTextPanel ? (
+                                <ChevronUp className="w-4 h-4 text-indigo-600" />
+                            ) : (
+                                <ChevronDown className="w-4 h-4 text-indigo-600" />
+                            )}
+                        </button>
+
+                        {showAiTextPanel && (
+                            <div className="p-3.5 space-y-3">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <div>
+                                        <label className="block text-[10px] font-black text-indigo-900 uppercase tracking-wider mb-1">
+                                            Tema / Assunto do Card ou Baralho
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={aiTopic}
+                                            onChange={(e) => setAiTopic(e.target.value)}
+                                            placeholder="Ex: Célula Animal, Planetas, Frações..."
+                                            disabled={isGeneratingCardText || isGeneratingDeck}
+                                            className="w-full text-xs px-3 py-2 rounded-xl border border-indigo-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-black text-indigo-900 uppercase tracking-wider mb-1">
+                                            Nível / Faixa Etária
+                                        </label>
+                                        <select
+                                            value={aiGradeLevel}
+                                            onChange={(e) => setAiGradeLevel(e.target.value)}
+                                            disabled={isGeneratingCardText || isGeneratingDeck}
+                                            className="w-full text-xs px-2.5 py-2 rounded-xl border border-indigo-200 bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                        >
+                                            {STANDARDIZED_GRADE_LEVELS.map((lvl) => (
+                                                <option key={lvl.id} value={lvl.label}>{lvl.label}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                    <div className="sm:col-span-2">
+                                        <label className="block text-[10px] font-black text-indigo-900 uppercase tracking-wider mb-1">
+                                            Estilo Editorial do Card
+                                        </label>
+                                        <select
+                                            value={aiCardStyle}
+                                            onChange={(e) => setAiCardStyle(e.target.value)}
+                                            disabled={isGeneratingCardText || isGeneratingDeck}
+                                            className="w-full text-xs px-2.5 py-2 rounded-xl border border-indigo-200 bg-white font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                        >
+                                            {TRADING_CARD_STYLES.map((st) => (
+                                                <option key={st.id} value={st.id}>{st.label}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block text-[10px] font-black text-indigo-900 uppercase tracking-wider mb-1">
+                                            Habilidades
+                                        </label>
+                                        <select
+                                            value={aiSkillCount}
+                                            onChange={(e) => setAiSkillCount(Number(e.target.value))}
+                                            disabled={isGeneratingCardText || isGeneratingDeck}
+                                            className="w-full text-xs px-2.5 py-2 rounded-xl border border-indigo-200 bg-white font-bold text-slate-800"
+                                        >
+                                            {[1, 2, 3, 4].map((n) => (
+                                                <option key={n} value={n}>{n} {n === 1 ? 'habilidade' : 'habilidades'}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <input
+                                        type="text"
+                                        value={aiDetails}
+                                        onChange={(e) => setAiDetails(e.target.value)}
+                                        placeholder="Contexto opcional (ex: focar em organelas, usar tom divertido, incluir cálculos simples...)"
+                                        disabled={isGeneratingCardText || isGeneratingDeck}
+                                        className="w-full text-xs px-3 py-1.5 rounded-xl border border-indigo-200/80 bg-white/90 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                    />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] font-bold text-indigo-900">
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={aiIncludePalette}
+                                            onChange={(e) => setAiIncludePalette(e.target.checked)}
+                                            className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer"
+                                        />
+                                        <span>Sugerir paleta de cores temática</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            checked={aiAutoGenerateImage}
+                                            onChange={(e) => setAiAutoGenerateImage(e.target.checked)}
+                                            className="w-3.5 h-3.5 accent-indigo-600 cursor-pointer"
+                                        />
+                                        <span>Gerar arte automaticamente ao criar 1 card</span>
+                                    </label>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={handleGenerateFullCardWithAI}
+                                        disabled={isGeneratingCardText || isGeneratingDeck}
+                                        className="flex-1 min-w-[160px] py-2 px-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-[0.99]"
+                                    >
+                                        {isGeneratingCardText ? (
+                                            <>
+                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                <span>Criando Card...</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Sparkles className="w-3.5 h-3.5" />
+                                                <span>Gerar Este Card</span>
+                                            </>
+                                        )}
+                                    </button>
+
+                                    <div className="flex items-center gap-1 bg-white border border-indigo-200 rounded-xl p-1 shadow-2xs">
+                                        <select
+                                            value={aiDeckCount}
+                                            onChange={(e) => setAiDeckCount(Number(e.target.value))}
+                                            disabled={isGeneratingDeck || isGeneratingCardText}
+                                            className="text-[11px] font-black text-indigo-900 bg-transparent px-1.5 py-1 focus:outline-none cursor-pointer"
+                                            title="Quantidade de cards do baralho (4 = 1 folha A4, 8 = 2 folhas A4)"
+                                        >
+                                            <option value={4}>4 cards (1 A4)</option>
+                                            <option value={8}>8 cards (2 A4)</option>
+                                        </select>
+                                        <button
+                                            type="button"
+                                            onClick={handleGenerateDeckWithAI}
+                                            disabled={isGeneratingDeck || isGeneratingCardText}
+                                            className="py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 whitespace-nowrap"
+                                            title="Gera um baralho completo com Gemini 4 Hydrogen e adiciona à coleção"
+                                        >
+                                            {isGeneratingDeck ? (
+                                                <>
+                                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                    <span>Gerando...</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Layers className="w-3.5 h-3.5" />
+                                                    <span>Gerar Baralho</span>
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
                     
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <Input label="Nome" value={currentCard.title} onChange={e => setCurrentCard({...currentCard, title: e.target.value})} placeholder="Ex: Célula Animal" />
+                        <div className="flex flex-col gap-1">
+                            <div className="flex items-center justify-between mb-1">
+                                <label className="text-xs font-bold text-brown-700">Nome / Chamada</label>
+                                <button
+                                    type="button"
+                                    onClick={() => handleGenerateCardFieldWithAI('title_hook')}
+                                    disabled={loadingAiField === 'title_hook'}
+                                    className="text-[10px] font-black text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                    title="Sugerir Nome / Chamada e HP com IA"
+                                >
+                                    {loadingAiField === 'title_hook' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                                    <span>Sugerir IA</span>
+                                </button>
+                            </div>
+                            <Input value={currentCard.title} onChange={e => setCurrentCard({...currentCard, title: e.target.value})} placeholder="Ex: Célula Animal" />
+                        </div>
                         
                         <div className="flex flex-col gap-1">
                             <div className="flex items-center justify-between mb-1">
@@ -514,7 +1064,67 @@ export const TradingCardMaker = () => {
                             </div>
                             {!currentCard.hideImage && (
                                 <div className="flex flex-col gap-2.5 mt-1">
-                                    <Input value={currentCard.imageUrl} onChange={e => setCurrentCard({...currentCard, imageUrl: e.target.value})} placeholder="URL da Imagem (https://...)" />
+                                    {/* Gerador de Imagem com Gemini Nano Banana 2.1 */}
+                                    <div className="bg-gradient-to-br from-indigo-50 via-purple-50/70 to-amber-50/60 border border-indigo-200 rounded-xl p-3 flex flex-col gap-2 shadow-2xs">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                            <span className="text-[11px] font-black text-indigo-900 uppercase tracking-wide flex items-center gap-1.5">
+                                                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                                Gerar Arte com Nano Banana 2.1
+                                            </span>
+                                            <select
+                                                value={aiArtStyle}
+                                                onChange={(e) => setAiArtStyle(e.target.value)}
+                                                disabled={isGeneratingCardImage}
+                                                className="text-[11px] font-bold bg-white border border-indigo-200 rounded-lg px-2 py-1 text-indigo-950 cursor-pointer"
+                                                title="Estilo visual da arte do card"
+                                            >
+                                                {CARD_ART_STYLES.map((st) => (
+                                                    <option key={st.id} value={st.id}>{st.label}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        <div className="flex flex-col sm:flex-row gap-2">
+                                            <input
+                                                type="text"
+                                                value={aiImagePrompt}
+                                                onChange={(e) => setAiImagePrompt(e.target.value)}
+                                                placeholder={
+                                                    currentCard.title
+                                                        ? `Opcional: detalhar cena (padrão usa "${currentCard.title}")`
+                                                        : 'Descreva a ilustração do card (ex: Célula animal com organelas)...'
+                                                }
+                                                disabled={isGeneratingCardImage}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        handleGenerateCardImageWithNanoBanana();
+                                                    }
+                                                }}
+                                                className="flex-1 text-xs px-3 py-2 rounded-lg border border-indigo-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={handleGenerateCardImageWithNanoBanana}
+                                                disabled={isGeneratingCardImage}
+                                                className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer active:scale-95 whitespace-nowrap"
+                                            >
+                                                {isGeneratingCardImage ? (
+                                                    <>
+                                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                        <span>Criando...</span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Sparkles className="w-3.5 h-3.5" />
+                                                        <span>Criar Imagem IA</span>
+                                                    </>
+                                                )}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <Input value={currentCard.imageUrl} onChange={e => setCurrentCard({...currentCard, imageUrl: e.target.value})} placeholder="Ou cole a URL da Imagem (https://...)" />
                                     {(currentCard.imageUrl.includes('photos.app.goo.gl') || currentCard.imageUrl.includes('photos.google.com')) && (
                                         <div className="text-[11px] text-blue-700 bg-blue-50 border border-blue-200 p-2 rounded flex flex-col gap-1 mt-1">
                                             <span className="font-bold flex items-center gap-1">ℹ️ Como usar imagens do Google Fotos:</span>
@@ -830,19 +1440,55 @@ export const TradingCardMaker = () => {
 
                     {/* Skills Area */}
                     <div className="flex flex-col gap-3 mt-2">
-                        <div className="flex justify-between items-center">
-                            <label className="block text-[15px] font-bold mb-2 text-slate-700 tracking-wide">Habilidades ({currentCard.skills.length}/9)</label>
-                            {currentCard.skills.length < 9 && (
-                                <button onClick={handleAddSkill} className="text-xs font-bold text-amber-600 hover:text-amber-700 flex items-center gap-1 bg-amber-50 px-2 py-1 rounded-md border border-amber-200 transition-colors">
-                                    <Plus className="w-3 h-3" /> Adicionar
+                        <div className="flex flex-wrap justify-between items-center gap-2">
+                            <label className="block text-[15px] font-bold text-slate-700 tracking-wide">Habilidades ({currentCard.skills.length}/9)</label>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => handleGenerateCardFieldWithAI('skills_all')}
+                                    disabled={loadingAiField === 'skills_all'}
+                                    className="text-[11px] font-black text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-md border border-indigo-200 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                    title="Gerar todas as habilidades deste card com IA"
+                                >
+                                    {loadingAiField === 'skills_all' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                                    <span>Gerar Habilidades</span>
                                 </button>
-                            )}
+                                {currentCard.skills.length < 9 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleGenerateCardFieldWithAI('skill_single', { appendSkill: true })}
+                                        disabled={loadingAiField === 'skill_add'}
+                                        className="text-[11px] font-black text-purple-700 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-md border border-purple-200 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                        title="Criar e adicionar 1 nova habilidade com IA"
+                                    >
+                                        {loadingAiField === 'skill_add' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                                        <span>+1 IA</span>
+                                    </button>
+                                )}
+                                {currentCard.skills.length < 9 && (
+                                    <button type="button" onClick={handleAddSkill} className="text-xs font-bold text-amber-600 hover:text-amber-700 flex items-center gap-1 bg-amber-50 px-2 py-1 rounded-md border border-amber-200 transition-colors cursor-pointer">
+                                        <Plus className="w-3 h-3" /> Adicionar
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
                         {currentCard.skills.map((skill, index) => (
                             <div key={index} className="border border-brown-200 p-3 rounded-lg bg-brown-50 relative group">
-                                <h3 className="font-bold text-sm text-brown-800 mb-2">Habilidade {index + 1}</h3>
-                                <button onClick={() => handleRemoveSkill(index)} className="absolute top-2 right-2 text-red-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity" title="Remover">
+                                <div className="flex items-center justify-between mb-2 pr-6">
+                                    <h3 className="font-bold text-sm text-brown-800">Habilidade {index + 1}</h3>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleGenerateCardFieldWithAI('skill_single', { targetSkillIndex: index })}
+                                        disabled={loadingAiField === `skill_${index}`}
+                                        className="text-[10px] font-black text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                        title="Gerar ou aprimorar apenas esta habilidade com IA"
+                                    >
+                                        {loadingAiField === `skill_${index}` ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                                        <span>IA</span>
+                                    </button>
+                                </div>
+                                <button type="button" onClick={() => handleRemoveSkill(index)} className="absolute top-2.5 right-2 text-red-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer" title="Remover">
                                     <Trash2 className="w-4 h-4" />
                                 </button>
                                 
@@ -857,7 +1503,22 @@ export const TradingCardMaker = () => {
                         ))}
                     </div>
 
-                    <TextArea label="Descrição (Rodapé)" value={currentCard.description} onChange={e => setCurrentCard({...currentCard, description: e.target.value})} placeholder="Fato curioso ou descrição da carta..." rows={2} className="!resize-none mt-2" />
+                    <div className="flex flex-col gap-1 mt-2">
+                        <div className="flex items-center justify-between">
+                            <label className="text-sm font-bold text-slate-700 tracking-wide">Descrição / Chamada (Rodapé)</label>
+                            <button
+                                type="button"
+                                onClick={() => handleGenerateCardFieldWithAI('footer_text')}
+                                disabled={loadingAiField === 'footer_text'}
+                                className="text-[10px] font-black text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-0.5 rounded-md flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                title="Gerar curiosidade ou frase de chamada para o rodapé com IA"
+                            >
+                                {loadingAiField === 'footer_text' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                                <span>Criar Texto/Chamada IA</span>
+                            </button>
+                        </div>
+                        <TextArea value={currentCard.description} onChange={e => setCurrentCard({...currentCard, description: e.target.value})} placeholder="Fato curioso ou chamada da carta..." rows={2} className="!resize-none" />
+                    </div>
 
                     <div className="flex flex-col gap-2 mt-2">
                         <div className="flex gap-2">
@@ -1269,14 +1930,14 @@ export const TradingCardMaker = () => {
 
             </div> {/* fecha trading-cards-editor-view */}
 
-            {/* Âncoras Ocultas para Captura de PNG em Alta Resolução (sem rotações 3D ou distorções) */}
-            <div style={{ position: 'fixed', left: 0, top: 0, opacity: 0, pointerEvents: 'none', zIndex: -50 }} aria-hidden="true">
-                <div id="trading-card-active-card-export" style={{ width: '320px', height: '440px' }}>
-                    <TradingCard data={currentCard} noHoverScale={true} />
+            {/* Âncoras Ocultas para Captura de PNG em Alta Resolução (sem rotações 3D, sombras cortadas ou distorções) */}
+            <div data-export-anchor-wrapper="true" style={{ position: 'fixed', left: 0, top: 0, opacity: 0, pointerEvents: 'none', zIndex: -50 }} aria-hidden="true">
+                <div id="trading-card-active-card-export" style={{ width: '320px', height: '440px', overflow: 'hidden' }}>
+                    <TradingCard data={currentCard} noHoverScale={true} isPrint={true} />
                 </div>
                 {exportCardData && (
-                    <div id="trading-card-specific-export" style={{ width: '320px', height: '440px' }}>
-                        <TradingCard data={exportCardData} noHoverScale={true} />
+                    <div id="trading-card-specific-export" style={{ width: '320px', height: '440px', overflow: 'hidden' }}>
+                        <TradingCard data={exportCardData} noHoverScale={true} isPrint={true} />
                     </div>
                 )}
             </div>

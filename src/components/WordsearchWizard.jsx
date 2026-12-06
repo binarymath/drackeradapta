@@ -13,6 +13,7 @@ import { Card } from './ui/Card';
 import { Badge } from './ui/Badge';
 import { shuffle } from '../utils/array';
 import { GlobalAIGeneratorPanel } from './common/GlobalAIGeneratorPanel';
+import { useGemini } from '../contexts/GeminiContext';
 
 /**
  * Componente para gerenciar o fluxo em etapas do caça-palavras
@@ -36,6 +37,7 @@ export default function WordsearchWizard({
   mode = 'create',
   initialData
 }) {
+  const { selectedModel } = useGemini();
   const isEditSession = React.useMemo(
     () => mode === 'edit' || (initialData && Object.keys(initialData).length > 0),
     [mode, initialData]
@@ -236,7 +238,8 @@ SEJA EXTREMAMENTE RIGOROSO NO FORMATO JSON E RETORNE APENAS O JSON EM TEXTO PURO
 ]`;
 
         let rawResponse = await geminiService.generateText(prompt, {
-          model: 'gemini-2.5-flash',
+          model: selectedModel,
+          taskType: 'wordsearch_math',
           maxOutputTokens: 2500,
           temperature: 0.6
         });
@@ -309,7 +312,8 @@ REGRAS RÍGIDAS:
 ]`;
 
         let rawResponse = await geminiService.generateText(prompt, {
-          model: 'gemini-2.5-flash',
+          model: selectedModel,
+          taskType: 'wordsearch_clues',
           maxOutputTokens: 2500,
           temperature: 0.7
         });
@@ -370,7 +374,8 @@ REGRAS:
 Texto divertido: `;
 
       let text = await geminiService.generateText(prompt, {
-        model: 'gemini-2.5-flash',
+        model: selectedModel,
+        taskType: 'wordsearch_story',
         maxOutputTokens: 2500,
         temperature: 0.7
       });

@@ -1,5 +1,7 @@
-import React from 'react';
-import { Link, X, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Link, X, Check, Sparkles, Loader2 } from 'lucide-react';
+import { useGemini } from '../../../contexts/GeminiContext';
+import { toast } from '../../ui/Toast';
 
 export const StorybookMediaModal = ({
     isOpen,
@@ -7,9 +9,50 @@ export const StorybookMediaModal = ({
     editingTarget,
     inputMediaUrl,
     setInputMediaUrl,
+    suggestedPrompt = '',
     onSave
 }) => {
+    const { geminiService, apiKey } = useGemini();
+    const [aiPrompt, setAiPrompt] = useState(suggestedPrompt || '');
+    const [isColoringPage, setIsColoringPage] = useState(true);
+    const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+
+    useEffect(() => {
+        if (isOpen) {
+            setAiPrompt(suggestedPrompt || '');
+        }
+    }, [isOpen, suggestedPrompt, editingTarget]);
+
     if (!isOpen) return null;
+
+    const handleGenerateAIImage = async () => {
+        if (!geminiService || !apiKey) {
+            toast('Configure sua Chave de API Gemini nas configurações para gerar ilustrações.');
+            return;
+        }
+        const promptToUse = aiPrompt.trim() || 'Cute friendly brown dragon Drácker teaching students in a magical forest classroom';
+        setIsGeneratingImage(true);
+        try {
+            const dataUrl = await geminiService.generateImageWithImagen(promptToUse, {
+                isColoringPage,
+                aspectRatio: '1:1',
+                imageSize: '1K',
+            });
+            setInputMediaUrl(dataUrl);
+            const used = geminiService.lastUsedModel || 'gemini-nano-banana-2.1';
+            const msg = used === 'gemini-nano-banana-2.1'
+                ? 'Ilustração gerada com Gemini Nano Banana 2.1! Clique em Salvar para aplicar.'
+                : used === 'pollinations-free'
+                    ? 'Ilustração criada via fallback gratuito! Clique em Salvar para aplicar.'
+                    : `Ilustração vetorial criada com ${used} (Free Tier)! Clique em Salvar para aplicar.`;
+            toast(msg);
+        } catch (err) {
+            console.error('Erro ao gerar ilustração com Nano Banana 2.1:', err);
+            toast(err.message || 'Não foi possível gerar a ilustração.');
+        } finally {
+            setIsGeneratingImage(false);
+        }
+    };
 
     return (
         <div className="fixed inset-0 z-60 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
@@ -67,6 +110,50 @@ export const StorybookMediaModal = ({
                         </div>
                     )}
 
+                    {/* Gerador de Ilustração com Gemini Nano Banana 2.1 */}
+                    <div className="bg-indigo-50/70 border border-indigo-200/80 p-3 rounded-xl space-y-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-black uppercase text-indigo-900 flex items-center gap-1.5">
+                                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                Ilustração IA (Nano Banana 2.1)
+                            </span>
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-800 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={isColoringPage}
+                                    onChange={(e) => setIsColoringPage(e.target.checked)}
+                                    className="rounded accent-indigo-600"
+                                />
+                                Traço p/ colorir
+                            </label>
+                        </div>
+                        <textarea
+                            rows={2}
+                            value={aiPrompt}
+                            onChange={(e) => setAiPrompt(e.target.value)}
+                            placeholder="Descreva a cena que deseja ilustrar..."
+                            className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400 resize-none"
+                        />
+                        <button
+                            type="button"
+                            onClick={handleGenerateAIImage}
+                            disabled={isGeneratingImage || !apiKey}
+                            className="w-full py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                            {isGeneratingImage ? (
+                                <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Ilustrando com Nano Banana 2.1...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                    <span>Gerar Ilustração com IA</span>
+                                </>
+                            )}
+                        </button>
+                    </div>
+
                     <div>
                         <label className="block text-xs font-bold text-stone-700 mb-1">
                             {editingTarget === 'backcover' 
@@ -84,7 +171,7 @@ export const StorybookMediaModal = ({
                         <p className="text-[11px] text-stone-500 mt-1.5 leading-snug">
                             {editingTarget === 'backcover' 
                                 ? '💡 Dica: Se não colocar link ou clicar em "Não Mostrar Imagem", nenhuma imagem aparecerá na contracapa!' 
-                                : '💡 Dica: Aceita links do Google Drive (compartilhados ou de visualização), imagens diretas da web ou links do YouTube (com capa oficial e QR Code gerados automaticamente)!'}
+                                : '💡 Dica: Aceita links do Google Drive (compartilhados ou de visualização), imagens diretas da web, ilustrações geradas por IA ou links do YouTube!'}
                         </p>
                     </div>
 

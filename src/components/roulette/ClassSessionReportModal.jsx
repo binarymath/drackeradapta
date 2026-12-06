@@ -27,7 +27,7 @@ export const ClassSessionReportModal = ({
     currentSessionId = null,
     sessionStartTime = null,
     geminiService = null,
-    selectedModel = 'gemini-2.5-flash',
+    selectedModel = 'auto',
     interactionLogs = [],
     onToggleStudentAbsent = null
 }) => {
@@ -334,7 +334,8 @@ Tom formal, acolhedor e pronto para o professor colar no Diário de Classe ou en
 
         try {
             const text = await geminiService.generateText(prompt, {
-                model: selectedModel || 'gemini-2.5-flash',
+                model: selectedModel || 'auto',
+                taskType: 'pedagogic_report_class',
                 temperature: 0.7
             });
             setAiCollectiveSummary(text.trim());
@@ -437,7 +438,8 @@ Tom formal, acolhedor e pronto para o professor colar no Diário de Classe ou pr
 
         try {
             const text = await geminiService.generateText(prompt, {
-                model: selectedModel || 'gemini-2.5-flash',
+                model: selectedModel || 'auto',
+                taskType: 'pedagogic_report_student',
                 temperature: 0.7
             });
             setStudentAiInsights(prev => ({

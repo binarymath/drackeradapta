@@ -5,6 +5,7 @@ const QuizEditorModal = lazy(() => import('./QuizEditorModal').then(m => ({ defa
 const VoiceSettingsModal = lazy(() => import('./VoiceSettingsModal').then(m => ({ default: m.VoiceSettingsModal })));
 const MusicEditorModal = lazy(() => import('./MusicEditorModal').then(m => ({ default: m.MusicEditorModal })));
 const AudioRecorderModal = lazy(() => import('./AudioRecorderModal').then(m => ({ default: m.AudioRecorderModal })));
+const LiveVoiceModal = lazy(() => import('./LiveVoiceModal').then(m => ({ default: m.LiveVoiceModal })));
 const ConnectDotsEditorModal = lazy(() => import('./ConnectDotsEditorModal').then(m => ({ default: m.ConnectDotsEditorModal })));
 const TabSelectionModal = lazy(() => import('./TabSelectionModal').then(m => ({ default: m.TabSelectionModal })));
 const ImportDialog = lazy(() => import('./ImportDialog').then(m => ({ default: m.ImportDialog })));
@@ -74,9 +75,12 @@ export const AppModals = ({
     crosswordEditorData,
     handleCrosswordConfirm,
 
-    // Audio Recorder
+    // Audio Recorder & Live Voice
     showAudioRecorder,
     setShowAudioRecorder,
+    showLiveVoice,
+    setShowLiveVoice,
+    setIsLiveVoiceActive,
 
     // Domino
     showDominoEditor,
@@ -181,6 +185,12 @@ export const AppModals = ({
             <AudioRecorderModal
                 isOpen={showAudioRecorder}
                 onClose={() => setShowAudioRecorder(false)}
+            />
+
+            <LiveVoiceModal
+                isOpen={showLiveVoice}
+                onClose={() => setShowLiveVoice(false)}
+                onActiveChange={setIsLiveVoiceActive}
             />
         </Suspense>
     );

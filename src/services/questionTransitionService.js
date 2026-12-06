@@ -154,6 +154,7 @@ IMPORTANTE: Retorne APENAS o JSON puro sem markdown ou blocos adicionais.`;
     try {
         let text = await geminiService.generateText(prompt, {
             model,
+            taskType: 'distractors',
             responseMimeType: "application/json",
             temperature: 0.5,
             maxOutputTokens: 8192

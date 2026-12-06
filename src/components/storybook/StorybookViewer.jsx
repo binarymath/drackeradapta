@@ -660,13 +660,20 @@ export const StorybookViewer = ({ data, onUpdate }) => {
                 printLayoutMode={printLayoutMode}
             />
 
-            {/* Modal de Mídia (Imagens Google Drive, Presets e YouTube) */}
+            {/* Modal de Mídia (Imagens IA Nano Banana 2.1, Google Drive, Presets e YouTube) */}
             <StorybookMediaModal 
                 isOpen={isMediaModalOpen}
                 onClose={() => setIsMediaModalOpen(false)}
                 editingTarget={editingTarget}
                 inputMediaUrl={inputMediaUrl}
                 setInputMediaUrl={setInputMediaUrl}
+                suggestedPrompt={
+                    editingTarget === 'cover'
+                        ? (book.cover?.imagePrompt || book.title || '')
+                        : editingTarget === 'backcover'
+                            ? (book.backCover?.summary || book.title || '')
+                            : (pages.find((p) => p.pageNumber === editingTarget)?.imagePrompt || currentPage?.imagePrompt || '')
+                }
                 onSave={handleSaveMedia}
             />
 
