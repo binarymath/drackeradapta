@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Input } from '../ui/Input';
+import { createInitialChatMessages } from '../../core/prompts/drackerGreeting';
 import { toast } from '../ui/Toast';
 import { useActivity } from '../../contexts/ActivityContext';
 import { useGemini } from '../../contexts/GeminiContext';
@@ -308,7 +309,8 @@ export const ActivityHeader = ({
                                     } else if (addActivityTab) {
                                         addActivityTab({
                                             type: 'chat_dracker',
-                                            title: 'Conversa com Drácker'
+                                            title: 'Conversa com Drácker',
+                                            chatData: { messages: createInitialChatMessages() }
                                         });
                                     }
                                 }}

@@ -347,7 +347,7 @@ export async function generateTradingCardsFromChat({
   const recentTranscript = (messages || [])
     .slice(-12)
     .map((m) => {
-      const speaker = m.role === 'user' ? 'Professor' : 'Drácker';
+      const speaker = m.role === 'user' ? 'Docente' : 'Drácker';
       const raw = String(m.parts?.[0]?.text || '')
         .replace(/\[\[CARD_CREATE\]\][\s\S]*?\[\[\/CARD_CREATE\]\]/gi, '')
         .replace(/\[\[ABRIR:[^\]]+\]\]/gi, '')
@@ -361,7 +361,7 @@ export async function generateTradingCardsFromChat({
   const baseContext = recentTranscript || `Tema principal da aula: ${fallbackTopic || 'Conteúdo Escolar'}`;
 
   const prompt = `Você é o Drácker, designer de jogos educativos e especialista pedagógico do Drácker Adapta.
-Leia a conversa abaixo entre o Professor e o Drácker e transforme os conceitos, personagens ou desafios debatidos em ${
+Leia a conversa abaixo entre Docente e o Drácker e transforme os conceitos, personagens ou desafios debatidos em ${
     safeCount === 1
       ? 'EXATAMENTE 1 Card Colecionável Pedagógico completo'
       : `um BARALHO COLECIONÁVEL com EXATAMENTE ${safeCount} cards distintos e equilibrados`

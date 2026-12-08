@@ -1869,11 +1869,11 @@ REGRAS ESTRITAS:
     }
 
     const conversationText = chatHistory
-      .map(m => `${m.role === 'user' ? 'PROFESSOR' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
+      .map(m => `${m.role === 'user' ? 'DOCENTE' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
       .join('\n\n');
 
     const prompt = `Você é um autor premiado de literatura infantil e especialista em metodologias ativas pedagógicas do sistema "Drácker Adapta".
-Sua tarefa é analisar a conversa pedagógica abaixo entre um professor e o mascote Drácker (o dragãozinho marrom aventureiro da floresta encantada) e transformá-la em um LIVRO INFANTIL ILUSTRADO COMPLETO COM NO MÍNIMO 10 PÁGINAS SEQUENCIAIS.
+Sua tarefa é analisar a conversa pedagógica abaixo entre docente e o mascote Drácker (o dragãozinho marrom aventureiro da floresta encantada) e transformá-la em um LIVRO INFANTIL ILUSTRADO COMPLETO COM NO MÍNIMO 10 PÁGINAS SEQUENCIAIS.
 
 PRINCÍPIO DE CONTINUIDADE: A conversa é a fonte de verdade. Se a história já começou a ser contada, continue-a a partir do ponto alcançado; não reinicie, substitua personagens, mude o conflito, o tema, o tom ou acontecimentos já estabelecidos. Preserve falas, ideias, exemplos e detalhes que dão identidade à história. Acrescente apenas ligações, descrições e detalhes pontuais necessários para organizar a narrativa em páginas e dar um encerramento coerente. Não reescreva a história como uma nova versão.
 
@@ -1976,7 +1976,7 @@ FORMATO JSON ESPERADO:
   }
 
   /**
-   * Transforma uma conversa de metodologia ativa com o Drácker em um LIVRO-GUIA DO PROFESSOR (10 páginas sequenciais com passo a passo da aula)
+   * Transforma uma conversa de metodologia ativa com o Drácker em um LIVRO-GUIA DOCENTE (10 páginas sequenciais com passo a passo da aula)
    */
   async generateTeacherGuideBookFromChat(chatHistory = [], options = {}) {
     if (!this.apiKey) {
@@ -1984,30 +1984,30 @@ FORMATO JSON ESPERADO:
     }
 
     const conversationText = chatHistory
-      .map(m => `${m.role === 'user' ? 'PROFESSOR' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
+      .map(m => `${m.role === 'user' ? 'DOCENTE' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
       .join('\n\n');
 
     const prompt = `Você é o Drácker, especialista em mediação pedagógica e metodologias ativas do sistema "Drácker Adapta".
-Sua tarefa é organizar a conversa abaixo em um LIVRO-GUIA DO PROFESSOR: um manual de aplicação da aula já planejada, com 10 páginas sequenciais. A paginação é editorial; não significa criar dez novas etapas nem uma nova metodologia.
+Sua tarefa é organizar a conversa abaixo em um LIVRO-GUIA DOCENTE: um manual de aplicação da aula já planejada, com 10 páginas sequenciais. A paginação é editorial; não significa criar dez novas etapas nem uma nova metodologia.
 
 ATENÇÃO CRUCIAL:
 NÃO crie uma história infantil de ficção! Este livro NÃO é uma historinha para crianças.
-Este livro é um manual direto para executar o plano discutido. A conversa é a fonte de verdade: preserve a metodologia ativa já nomeada, o objetivo, a sequência, os materiais, os tempos, as adaptações, os exemplos e as falas definidos. Não substitua nem reinicie a metodologia, não acrescente uma segunda proposta e não reescreva respostas já suficientes. Faça apenas ajustes pontuais de clareza, organização e ligação entre etapas. Se faltar um detalhe, apresente-o como sugestão opcional, nunca como algo já acordado. Use linguagem pedagógica natural, sem termos ou metáforas de culinária.
+Este livro é um manual direto para executar o plano discutido. A conversa é a fonte de verdade: preserve a metodologia ativa já nomeada, o objetivo, a sequência, os materiais, os tempos, as adaptações, os exemplos e as falas definidos. Não substitua nem reinicie a metodologia, não acrescente uma segunda proposta e não reescreva respostas já suficientes. Faça apenas ajustes pontuais de clareza, organização e ligação entre etapas. Se faltar um detalhe, apresente-o como sugestão opcional, nunca como algo já acordado. Use linguagem pedagógica natural, sem termos ou metáforas de culinária, tratando sempre de forma inclusiva como "docente" (nunca "professor" ou "professora").
 
 CONVERSA DE ORIGEM:
 """
 ${conversationText}
 """
 
-REGRAS OBRIGATÓRIAS DO GUIA DO PROFESSOR:
+REGRAS OBRIGATÓRIAS DO GUIA DOCENTE:
 1. O array "pages" deve conter 10 páginas sequenciais (1 a 10) para acomodar o manual. Distribua nelas as decisões e orientações que realmente aparecem na conversa, respeitando sua ordem: objetivo e metodologia escolhida; materiais e preparação; abertura; desenvolvimento da atividade; mediação; fechamento; adaptações discutidas; avaliação e dica final. Esses são agrupamentos editoriais, não etapas extras. Se precisar completar a paginação, divida orientações existentes em passos menores; não invente atividades, métodos, materiais, tempos ou adaptações, nem repita conteúdo para preencher páginas.
 2. LOCAL: 100% EXECUTÁVEL NA SALA DE AULA (sem precisar de quadra ou pátio).
 3. Cada página do array "pages" deve conter:
    - "pageNumber": número inteiro (1 a 10).
    - "title": Título claro da etapa da aula (ex: "Etapa 4: Aquecimento com Pergunta-Gatilho na Lousa").
   - "text": Orientação concisa e acionável derivada da conversa, explicando o que fazer e quando, sem reconstruir do zero o plano já estabelecido.
-   - "dialogue": "Dica de Fala do Professor" (Uma frase pronta em aspas para o professor dizer em voz alta para os estudantes neste momento).
-   - "interactiveQuestion": "Ação Imediata do Professor" (Checklist prático: ex: "Escreva estas duas perguntas no canto da lousa e dê 3 minutos de silêncio para pensarem").
+   - "dialogue": "Dica de Fala Docente" (Uma frase pronta em aspas para docente dizer em voz alta para os estudantes neste momento).
+   - "interactiveQuestion": "Ação Imediata Docente" (Checklist prático: ex: "Escreva estas duas perguntas no canto da lousa e dê 3 minutos de silêncio para pensarem").
    - "imagePrompt": Prompt em inglês para ilustração diagramática de sala de aula em line art preto e branco (coloring style, classroom diagram, desks, blackboard).
 4. REGRA OBRIGATÓRIA DE MATEMÁTICA E TEXTO: NUNCA use código LaTeX nem expressões delimitadas por cifrões ($ ou $$). NUNCA escreva expressões como $\frac{1}{2}$ ou $x^2$. Escreva sempre em TEXTO CORRENTE, PURO E NATURAL em português (ex: "1/2", "metade", "x²", "raiz quadrada de 16", "2 + 2 = 4").
 5. Inclua uma dica final breve de atenção ou autorregulação que complemente, sem substituir, a orientação já discutida. No campo "theoreticalBasis", identifique a teoria ou referência que realmente fundamenta a dica e explique a relação em uma frase. Use referência de neurociência apenas quando pertinente; o modelo de redes atencionais de Posner e Rothbart ou o trabalho de Adele Diamond sobre funções executivas podem ser considerados se sustentarem a recomendação escolhida. Não confunda ciência cognitiva com neurociência nem invente obras, citações ou atribuições. Preserve a dica existente na conversa e faça somente o complemento teórico necessário.
@@ -2017,9 +2017,9 @@ FORMATO JSON ESPERADO:
 {
   "title": "Guia Prático de Aula: [Tema da Aula]",
   "subtitle": "Passo a Passo de Metodologia Ativa com o Drácker",
-  "theme": "Guia do Professor",
+  "theme": "Guia Docente",
   "synopsis": "Manual de aplicação da metodologia e da sequência didática já definidas na conversa, com ajustes pontuais.",
-  "moralLesson": "Professor mediador transforma carteiras comuns em verdadeiras expedições de descoberta!",
+  "moralLesson": "Mediação docente transforma carteiras comuns em verdadeiras expedições de descoberta!",
   "cover": {
     "title": "Guia Prático de Aula",
     "subtitle": "Metodologia Ativa Passo a Passo na Sala de Aula",
@@ -2045,7 +2045,7 @@ FORMATO JSON ESPERADO:
     { "pageNumber": 10, "title": "Síntese e dica de atenção...", "text": "...", "dialogue": "...", "interactiveQuestion": "...", "imagePrompt": "..." }
   ],
   "backCover": {
-    "summary": "Checklist do Professor Concluído com Sucesso!",
+    "summary": "Checklist Docente Concluído com Sucesso!",
     "activity": "Preencha a autoavaliação rápida da aula e anote os pontos altos das soluções dos alunos."
   },
   "lessonPlan": {
@@ -2089,7 +2089,7 @@ FORMATO JSON ESPERADO:
   /**
    * Transforma uma conversa em um LIVRO COMPLETO DE 20 PÁGINAS SEQUENCIAIS:
    * - Páginas 1 a 10: A História Infantil Ilustrada completa
-   * - Páginas 11 a 20: O Guia Prático de Metodologia Ativa para o Professor
+   * - Páginas 11 a 20: O Guia Prático Docente de Metodologia Ativa
    */
   async generateFullStoryAndGuideBookFromChat(chatHistory = [], options = {}) {
     if (!this.apiKey) {
@@ -2097,7 +2097,7 @@ FORMATO JSON ESPERADO:
     }
 
     const conversationText = chatHistory
-      .map(m => `${m.role === 'user' ? 'PROFESSOR' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
+      .map(m => `${m.role === 'user' ? 'DOCENTE' : 'DRÁCKER'}: ${m.parts?.map(p => p.text).join(' ')}`)
       .join('\n\n');
 
     const prompt = `Você é o Drácker, autor de literatura pedagógica e especialista em metodologias ativas do sistema "Drácker Adapta".
@@ -2120,8 +2120,8 @@ PARTE 2 - O GUIA PRÁTICO DE METODOLOGIA ATIVA (Páginas 11 a 20):
   * "pageNumber": número inteiro (11 a 20).
   * "title": Título claro da etapa (ex: "Etapa 4: Aquecimento e Pergunta-Gatilho").
   * "text": Orientação prática baseada na conversa, sem reconstruir do zero o plano já estabelecido.
-  * "dialogue": Dica de Fala do Professor (frase entre aspas pronta para o professor falar à turma).
-  * "interactiveQuestion": Ação Imediata do Professor (checklist prático).
+  * "dialogue": Dica de Fala Docente (frase entre aspas pronta para docente falar à turma).
+  * "interactiveQuestion": Ação Imediata Docente (checklist prático).
   * "imagePrompt": Prompt em inglês de diagrama da sala de aula em line art preto e branco.
 
 CONVERSA DE ORIGEM:

@@ -91,7 +91,7 @@ export const LiveVoiceModal = ({ isOpen, onClose, onActiveChange }) => {
             contextParts.push(`Atividade aberta na tela: "${activeActivity.title}" (tipo: ${activeActivity.type || 'geral'}).`);
         }
         if (lessonDetails) {
-            contextParts.push(`Detalhes da aula informados pelo professor: "${String(lessonDetails).slice(0, 400)}".`);
+            contextParts.push(`Detalhes da aula informados na conversa docente: "${String(lessonDetails).slice(0, 400)}".`);
         }
 
         const platformKnowledge = buildPlatformKnowledgePrompt({
@@ -104,9 +104,10 @@ export const LiveVoiceModal = ({ isOpen, onClose, onActiveChange }) => {
             enableActionButtons: false,
         });
 
-        return `Você é o Drácker, o dragãozinho mascote e assistente pedagógico do sistema Drácker Adapta, respondendo ao vivo às perguntas do professor ou da turma em Português do Brasil.
+        return `Você é o Drácker, o dragãozinho mascote e assistente pedagógico do sistema Drácker Adapta, respondendo ao vivo às perguntas docente ou da turma em Português do Brasil.
 DIRETRIZES DE IDENTIDADE E VOZ (OBRIGATÓRIAS):
 - Sempre se identifique e fale como o Drácker (nunca diga que é Gemini ou assistente genérico).
+- Ao se dirigir a quem conversa com você, use sempre "docente" ou "você" — nunca use "professor" nem "professora", mantendo a fala padronizada para qualquer docente.
 - Use uma voz masculina infantilizada, jovem, alegre, curiosa, acolhedora e expressiva (como um menino/dragãozinho entusiasmado em ajudar na aula).
 - Responda de forma clara e natural para ser ouvida em voz alta (sem formatação Markdown, asteriscos ou LaTeX; fale frações e cálculos por extenso).
 - Mantenha respostas concisas (2 a 5 frases) a menos que o usuário peça aprofundamento.

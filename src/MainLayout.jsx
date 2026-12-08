@@ -12,6 +12,7 @@ import { ExportService } from './services/ExportService';
 import { exportActivityToPdf } from './utils/pdfExportHelper';
 
 import { Header } from './components/Header';
+import { createInitialChatMessages } from './core/prompts/drackerGreeting';
 import { Sidebar } from './components/Sidebar';
 import { ActivityArea } from './components/ActivityArea';
 import { ActivityDashboard } from './components/ActivityDashboard';
@@ -359,17 +360,14 @@ export const MainLayout = () => {
         }
         if (typeKey === 'chat_dracker') {
             handleActivityTypeChange('chat_dracker');
-            const chatTab = tabs.find(t => t.type === 'chat_dracker');
+            const chatTab = tabs.find(t => t.type === 'chat_dracker' && !t.hidden);
             if (chatTab) {
                 selectActivityTab(chatTab.id);
             } else {
                 addActivityTab({
                     type: 'chat_dracker',
                     title: 'Conversa com Drácker',
-                    chatData: { messages: [{
-                        role: 'model',
-                        parts: [{ text: "Olá! Que bom te encontrar por aqui!\n\nEu sou o Drácker, o dragãozinho curioso da floresta encantada e mascote do \"Drácker Adapta\"! Em que posso te ajudar hoje?" }]
-                    }] }
+                    chatData: { messages: createInitialChatMessages() }
                 });
             }
             return;
@@ -790,17 +788,14 @@ export const MainLayout = () => {
             {/* Floating Chat Button (Atendente) */}
             {!isChatActivity && <button
                 onClick={() => {
-                    const chatTab = tabs.find(t => t.type === 'chat_dracker');
+                    const chatTab = tabs.find(t => t.type === 'chat_dracker' && !t.hidden);
                     if (chatTab) {
                         selectActivityTab(chatTab.id);
                     } else {
                         addActivityTab({
                             type: 'chat_dracker',
                             title: 'Conversa com Drácker',
-                            chatData: { messages: [{
-                                role: 'model',
-                                parts: [{ text: "Olá! Que bom te encontrar por aqui!\n\nEu sou o Drácker, o dragãozinho marrom mais curioso da floresta encantada e mascote do \"Drácker Adapta\"! Minha missão, e a da minha turma de amigos (a sábia Coruja, o ágil Esquilo, a esperta Raposa e o fofinho Coelho), é ajudar você a transformar suas aulas em verdadeiras expedições de aprendizado, cheias de descobertas e engajamento!\n\nPara começarmos nossa aventura juntos, me diga: qual é o seu nome e o assunto de nossa conversa? Assim, posso te ajudar de uma forma ainda mais especial e adaptada aos seus desafios!\n\nMal posso esperar para desvendarmos os mistérios da educação ativa com você! Vamos nessa?" }]
-                            }] }
+                            chatData: { messages: createInitialChatMessages() }
                         });
                     }
                 }}

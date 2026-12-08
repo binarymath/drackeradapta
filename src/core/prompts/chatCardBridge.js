@@ -263,7 +263,7 @@ COLEÇÃO ATUAL NO CRIADOR DE CARDS (${existingCards.length} card(s)):
 ${cardsSummary}
 
 CRIAÇÃO DE CARDS NO MODO VOZ:
-- Se o professor pedir para criar ou ajustar cards falando por voz, combine o tema, nome, HP e habilidades em voz natural e avise que ele pode clicar no botão "Gerar Cards" na barra do chat para montar a carta visualmente.
+- Se docente pedir para criar ou ajustar cards falando por voz, combine o tema, nome, HP e habilidades em voz natural e avise que basta clicar no botão "Gerar Cards" na barra do chat para montar a carta visualmente.
 - NUNCA fale nem escreva blocos técnicos como [[CARD_CREATE]] em voz ao vivo.`;
   }
 
@@ -275,7 +275,7 @@ COLEÇÃO ATUAL NO CRIADOR DE CARDS (${existingCards.length} card(s)):
 ${cardsSummary}
 
 QUANDO EMITIR UM CARD NO CHAT:
-- Sempre que o professor pedir para criar um card, montar um baralho (4 ou 8 cards), transformar a história/aula em cards, ou pedir alterações em um card já criado (ex.: mudar título, aumentar HP, trocar habilidades, ajustar texto do rodapé ou trocar a paleta de cores).
+- Sempre que docente pedir para criar um card, montar um baralho (4 ou 8 cards), transformar a história/aula em cards, ou pedir alterações em um card já criado (ex.: mudar título, aumentar HP, trocar habilidades, ajustar texto do rodapé ou trocar a paleta de cores).
 - Se faltar o tema/assunto e não houver contexto prévio na conversa, faça apenas 1 pergunta objetiva. Se já houver tema (na mensagem ou no histórico), CRIE o(s) card(s) imediatamente sem burocracia!
 - Escreva primeiro uma resposta breve e simpática explicando o card (ou o ajuste feito) e, ao final da resposta em linha própria, inclua o bloco exato:
 [[CARD_CREATE]]
@@ -286,7 +286,7 @@ REGRAS DO BLOCO [[CARD_CREATE]]:
 - "action" deve ser:
   • "create_one" para 1 card novo;
   • "create_deck" para um baralho (4 ou 8 cards no array "cards", todos distintos e equilibrados);
-  • "update_card" quando o professor pedir para editar/alterar um card já criado na conversa ou listado na coleção acima (informe "targetCardTitle" com o título original do card e envie o card completo já atualizado em "cards").
+  • "update_card" quando docente pedir para editar/alterar um card já criado na conversa ou listado na coleção acima (informe "targetCardTitle" com o título original do card e envie o card completo já atualizado em "cards").
 - Respeite rigorosamente os limites de texto (o card mede 320x440px): title <= 28 chars, skill.name <= 24 chars, skill.val <= 8 chars, skill.desc <= 90 chars, description <= 105 chars.
 - "imagePrompt" SEMPRE em inglês, descrevendo cena clara e educativa sem texto na imagem.
 - "suggestedColors" SEMPRE em hex #RRGGBB legível (innerBgColor claro e textColor escuro).

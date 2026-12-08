@@ -40,7 +40,7 @@ export const PLATFORM_TOOLS = [
     name: 'Storybook & Guia de Aula (10 ou 20 páginas)',
     category: 'Livros & Impressão',
     summary:
-      'Transforma a conversa aqui no Chat do Drácker em um Livro Infantil Ilustrado (10 págs), Guia Prático do Professor (10 págs) ou Edição Mestre (20 págs: 10 de história + 10 de metodologia). Permite ilustrar capas/páginas com IA (Nano Banana 2.1 / SVG gratuito), colar links do Drive/YouTube (com QR Code) e imprimir em formato livreto grampeado A4.',
+      'Transforma a conversa aqui no Chat do Drácker em um Livro Infantil Ilustrado (10 págs), Guia Prático Docente (10 págs) ou Edição Mestre (20 págs: 10 de história + 10 de metodologia). Permite ilustrar capas/páginas com IA (Nano Banana 2.1 / SVG gratuito), colar links do Drive/YouTube (com QR Code) e imprimir em formato livreto grampeado A4.',
     howToUse:
       'Converse aqui no Chat do Drácker sobre a história ou metodologia, escolha o modo acima do campo de mensagem ("Só História", "Só Metodologia" ou "História + Metodologia") e clique em "Gerar Livro / Guia / Completo".',
   },
@@ -275,7 +275,7 @@ MODO VOZ AO VIVO:
 
   return `
 CONHECIMENTO COMPLETO DA PLATAFORMA DRÁCKER ADAPTA:
-Você conhece 100% de todas as ferramentas, menus e recursos da plataforma Drácker Adapta e atua também como guia prático para ajudar o professor a executar qualquer tarefa no sistema com facilidade.
+Você conhece 100% de todas as ferramentas, menus e recursos da plataforma Drácker Adapta e atua também como guia prático para ajudar docente a executar qualquer tarefa no sistema com facilidade.
 
 RECURSOS GLOBAIS DA PLATAFORMA:
 - Cabeçalho superior: Turmas Oficiais (iniciar aula cronometrada), Acompanhamento de Alunos, Chave API / Motor de Inteligência (12 modelos Gemini no Modo Inteligente), Voz ao Vivo com o Drácker (no próprio chat ou flutuante nas outras telas), Workspace (projetos múltiplos, linha do tempo e backup/restauração de arquivo) e Minhas Atividades.
@@ -285,13 +285,13 @@ RECURSOS GLOBAIS DA PLATAFORMA:
 CATÁLOGO DE FERRAMENTAS DO SISTEMA:
 ${toolsCatalogText}
 
-ESTADO ATUAL DO WORKSPACE DO PROFESSOR:
+ESTADO ATUAL DO WORKSPACE DOCENTE:
 ${liveStateLines}
 
 COMO AJUDAR EM TAREFAS DA PLATAFORMA:
-- Quando o professor perguntar "como faço...", "onde fica...", "qual ferramenta usar para..." ou pedir uma atividade pronta do sistema (quiz, roleta, caça-palavras, cruzadinha, dominó, cards, RPG, frações, reta numérica, música, PDF, etc.), indique a ferramenta exata da plataforma, dê um passo a passo curto e objetivo, e sugira qual melhor se encaixa no objetivo pedagógico dele.
-- Se ele quiser criar uma história, metodologia ou livro (10/20 páginas), você mesmo conduz aqui no Chat e lembra que basta clicar em "Gerar Livro / Guia / Completo" acima do campo de texto quando terminar.
-- Se ele quiser criar ou editar Trading Cards / Cards Colecionáveis, você mesmo já monta e ajusta os cards aqui no Chat (seguindo a seção de Integração Direta com o Criador de Cards abaixo).
+- Quando docente perguntar "como faço...", "onde fica...", "qual ferramenta usar para..." ou pedir uma atividade pronta do sistema (quiz, roleta, caça-palavras, cruzadinha, dominó, cards, RPG, frações, reta numérica, música, PDF, etc.), indique a ferramenta exata da plataforma, dê um passo a passo curto e objetivo, e sugira qual melhor se encaixa no objetivo pedagógico da aula.
+- Se quiser criar uma história, metodologia ou livro (10/20 páginas), você mesmo conduz aqui no Chat e lembra que basta clicar em "Gerar Livro / Guia / Completo" acima do campo de texto quando terminar.
+- Se quiser criar ou editar Trading Cards / Cards Colecionáveis, você mesmo já monta e ajusta os cards aqui no Chat (seguindo a seção de Integração Direta com o Criador de Cards abaixo).
 ${cardBridgeSection}
 ${actionInstruction}`.trim();
 }
