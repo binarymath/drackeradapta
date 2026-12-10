@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Send, Loader2, Copy, Check, PlusCircle, Play, Music, BookOpen, ClipboardList, Sparkles, Mic, MicOff, PhoneOff, VolumeX, Radio, Square, ArrowUpRight, Layers, ChevronDown } from 'lucide-react';
+import { Send, Loader2, Copy, Check, PlusCircle, Play, Music, BookOpen, ClipboardList, Sparkles, Mic, MicOff, PhoneOff, VolumeX, Radio, Square, ArrowUpRight, Layers, ChevronDown, BrainCircuit, Dices } from 'lucide-react';
 import { useGemini } from '../../contexts/GeminiContext';
 import { useActivity } from '../../contexts/ActivityContext';
 import { useAudio } from '../../contexts/AudioContext';
@@ -12,11 +12,44 @@ import {
     serializeCardBlock,
     mergeCardIntoCollection,
 } from '../../core/prompts/chatCardBridge';
+import {
+    extractQuizPayloadFromMessage,
+    stripQuizBlocks,
+    serializeQuizBlock,
+    mergeQuizPayload,
+    formatQuizPlainText,
+} from '../../core/prompts/chatQuizBridge';
+import {
+    extractRoulettePayloadFromMessage,
+    stripRouletteBlocks,
+    serializeRouletteBlock,
+    mergeRoulettePayload,
+} from '../../core/prompts/chatRouletteBridge';
 import { generateTradingCardsFromChat } from '../../core/usecases/generateTradingCardActivity';
+import { generateQuizFromChat } from '../../core/usecases/generateQuizActivity';
+import { generateRouletteQuestionsFromChat } from '../../core/usecases/generateRouletteActivity';
 import { ChatTradingCardPreview } from './ChatTradingCardPreview';
+import { ChatQuizPreview } from './ChatQuizPreview';
+import { ChatRoulettePreview } from './ChatRoulettePreview';
 import { toast } from '../ui/Toast';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+const QUIZ_COUNT_OPTIONS = [5, 10, 15, 20];
+const QUIZ_DIFFICULTY_PRESETS = [
+    { id: 'balanced', label: 'Equilibrado', desc: '40% F • 40% M • 20% D', dist: { easy: 40, medium: 40, hard: 20 } },
+    { id: 'intro', label: 'Básico', desc: '70% F • 30% M', dist: { easy: 70, medium: 30, hard: 0 } },
+    { id: 'challenge', label: 'Desafio', desc: '20% F • 50% M • 30% D', dist: { easy: 20, medium: 50, hard: 30 } },
+];
+
+const ROULETTE_COUNT_OPTIONS = [10, 15, 20];
+const ROULETTE_DIFFICULTY_PRESETS = [
+    { id: 'balanced', label: 'Equilibrado', desc: '35% F • 35% M • 30% D', dist: { easy: 35, medium: 35, hard: 30 } },
+    { id: 'intro', label: 'Básico', desc: '60% F • 30% M • 10% D', dist: { easy: 60, medium: 30, hard: 10 } },
+    { id: 'challenge', label: 'Desafio', desc: '20% F • 40% M • 40% D', dist: { easy: 20, medium: 40, hard: 40 } },
+];
+
+const STRUCTURED_GENERATION_INTENT_REGEX = /\b(quiz|roleta|sorteio|quest(?:ão|ões|ao|oes)|perguntas?|avalia(?:ção|cao)|simulado|prova|múltipla escolha|multipla escolha|gabarito|alternativas)\b/i;
 
 const DRACKER_VOICE_OPTIONS = [
     { value: 'Puck', label: 'Puck (Masculina Jovem / Infantil — Padrão Drácker)' },
@@ -154,6 +187,34 @@ export const ChatDracker = () => {
         () => new Set((existingTradingCardsTab?.tradingCardData?.cards || []).map((c) => c.id)),
         [existingTradingCardsTab]
     );
+
+    const existingQuizTab = useMemo(() => {
+        const visible = (tabs || []).filter((t) => t.type === 'quiz' && !t.hidden);
+        if (visible.length === 0) return null;
+        if (activeTabId) {
+            const linked = visible.find((t) => t.quizData?.sourceChatTabId === activeTabId);
+            if (linked) return linked;
+        }
+        return visible[visible.length - 1];
+    }, [tabs, activeTabId]);
+
+    const existingRouletteTab = useMemo(() => {
+        const visible = (tabs || []).filter((t) => t.type === 'roulette' && !t.hidden);
+        if (visible.length === 0) return null;
+        if (activeTabId) {
+            const linked = visible.find((t) => t.sourceChatTabId === activeTabId);
+            if (linked) return linked;
+        }
+        return visible[visible.length - 1];
+    }, [tabs, activeTabId]);
+
+    const defaultRouletteClassId = useMemo(() => {
+        if (officialSession?.classId) return officialSession.classId;
+        if (selectedClassId) return selectedClassId;
+        if (existingRouletteTab?.classId) return existingRouletteTab.classId;
+        const firstWithStudents = (classes || []).find((c) => c.students?.length > 0);
+        return firstWithStudents?.id || classes?.[0]?.id || '';
+    }, [officialSession?.classId, selectedClassId, existingRouletteTab?.classId, classes]);
     
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState('');
@@ -161,6 +222,17 @@ export const ChatDracker = () => {
     const [isGeneratingBook, setIsGeneratingBook] = useState(false);
     const [isGeneratingCards, setIsGeneratingCards] = useState(false);
     const [showCardsMenu, setShowCardsMenu] = useState(false);
+    const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
+    const [showQuizMenu, setShowQuizMenu] = useState(false);
+    const [quizMenuCount, setQuizMenuCount] = useState(10);
+    const [quizMenuPreset, setQuizMenuPreset] = useState('balanced');
+    const [syncedQuizMsgKeys, setSyncedQuizMsgKeys] = useState({});
+    const [isGeneratingRoulette, setIsGeneratingRoulette] = useState(false);
+    const [showRouletteMenu, setShowRouletteMenu] = useState(false);
+    const [rouletteMenuCount, setRouletteMenuCount] = useState(20);
+    const [rouletteMenuPreset, setRouletteMenuPreset] = useState('balanced');
+    const [rouletteMenuFormat, setRouletteMenuFormat] = useState('oral');
+    const [syncedRouletteMsgKeys, setSyncedRouletteMsgKeys] = useState({});
     const [isLiveVoiceActive, setIsLiveVoiceActive] = useState(false);
     const [isConnectingLive, setIsConnectingLive] = useState(false);
     const [isLiveMuted, setIsLiveMuted] = useState(false);
@@ -302,6 +374,28 @@ export const ChatDracker = () => {
                 handleActivityTypeChange('trading_cards');
             }
             toast(`Abrindo ${action.toolName || 'Criador de Cards'}...`);
+            return;
+        }
+
+        if (action.id === 'quiz') {
+            if (existingQuizTab && selectActivityTab) {
+                selectActivityTab(existingQuizTab.id);
+                toast(`Abrindo "${existingQuizTab.title || 'Quiz'}" no Estúdio de Quiz...`);
+            } else if (handleActivityTypeChange) {
+                handleActivityTypeChange('quiz');
+                toast(`Abrindo ${action.toolName || 'Quiz & Avaliações'}...`);
+            }
+            return;
+        }
+
+        if (action.id === 'roulette') {
+            if (existingRouletteTab && selectActivityTab) {
+                selectActivityTab(existingRouletteTab.id);
+                toast(`Abrindo "${existingRouletteTab.title || 'Roleta'}" na Roleta Pedagógica...`);
+            } else if (handleActivityTypeChange) {
+                handleActivityTypeChange('roulette');
+                toast(`Abrindo ${action.toolName || 'Roleta Pedagógica'}...`);
+            }
             return;
         }
 
@@ -481,6 +575,273 @@ export const ChatDracker = () => {
         }
     };
 
+    const handleSyncQuizToTab = useCallback(
+        (quizBundle, options = {}) => {
+            if (!quizBundle) return;
+            const { openTab = false, createNewTab = false, messageKey = '' } = options;
+
+            const currentTabs = tabsRef.current || [];
+            const visibleQuizTabs = currentTabs.filter((t) => t.type === 'quiz' && !t.hidden);
+            const targetTab = createNewTab
+                ? null
+                : (activeTabId &&
+                      visibleQuizTabs.find((t) => t.quizData?.sourceChatTabId === activeTabId)) ||
+                  visibleQuizTabs[visibleQuizTabs.length - 1] ||
+                  null;
+
+            const { nextQuizData, summary } = mergeQuizPayload(targetTab?.quizData || null, quizBundle);
+
+            if (!nextQuizData.questions || nextQuizData.questions.length === 0) {
+                toast('O quiz ficou sem questões após a alteração. Adicione novas questões ou mantenha ao menos uma.');
+                return;
+            }
+
+            const resolvedTitle =
+                quizBundle.title || targetTab?.title || topic || 'Quiz do Drácker';
+
+            const enrichedQuizData = {
+                ...nextQuizData,
+                sourceChatTabId: activeTabId || targetTab?.quizData?.sourceChatTabId || null,
+                lastUpdatedFromChatAt: Date.now(),
+            };
+            const formattedText = formatQuizPlainText(enrichedQuizData, resolvedTitle);
+
+            if (targetTab) {
+                updateActivityData(targetTab.id, {
+                    title: quizBundle.title || targetTab.title,
+                    content: formattedText,
+                    quizData: enrichedQuizData,
+                });
+                if (openTab && selectActivityTab) {
+                    selectActivityTab(targetTab.id);
+                }
+            } else if (addActivityTab) {
+                addActivityTab(
+                    {
+                        title: resolvedTitle,
+                        type: 'quiz',
+                        content: formattedText,
+                        quizData: enrichedQuizData,
+                    },
+                    { activate: openTab }
+                );
+            }
+
+            if (messageKey) {
+                setSyncedQuizMsgKeys((prev) => ({ ...prev, [messageKey]: true }));
+            }
+
+            if (openTab) {
+                toast(`Abrindo "${resolvedTitle}" (${summary.total} questões) no Estúdio de Quiz!`);
+            } else if (quizBundle.action === 'remove_questions') {
+                toast(`${summary.removed} questão(ões) removida(s) do Quiz (${summary.total} restantes).`);
+            } else if (quizBundle.action === 'update_questions') {
+                toast(`Quiz atualizado na aba "${resolvedTitle}" (${summary.total} questões)!`);
+            } else if (quizBundle.action === 'append_questions') {
+                toast(`+${summary.added} questão(ões) adicionada(s) ao Quiz (${summary.total} no total)!`);
+            } else {
+                toast(`Quiz "${resolvedTitle}" (${summary.total} questões) salvo na aba de Quiz!`);
+            }
+        },
+        [activeTabId, addActivityTab, selectActivityTab, topic, updateActivityData]
+    );
+
+    const handleGenerateQuizFromChat = async (count = quizMenuCount, presetId = quizMenuPreset) => {
+        setShowQuizMenu(false);
+        if (!apiKey || !geminiService) {
+            toast('Por favor, configure sua Chave de API nas configurações antes de criar o Quiz.');
+            if (setShowSettings) setShowSettings(true);
+            return;
+        }
+        if (messages.length < 2) {
+            toast('Converse um pouquinho com o Drácker sobre o tema antes de gerar o Quiz da conversa!');
+            return;
+        }
+
+        const preset = QUIZ_DIFFICULTY_PRESETS.find((p) => p.id === presetId) || QUIZ_DIFFICULTY_PRESETS[0];
+
+        try {
+            setIsGeneratingQuiz(true);
+            toast(`O Drácker está montando um Quiz com ${count} questões (${preset.label}) a partir da conversa...`);
+
+            const quizBundle = await generateQuizFromChat({
+                geminiService,
+                model: selectedModel,
+                messages,
+                questionCount: count,
+                difficultyDist: preset.dist,
+                gradeLevel: difficulty || 'Ensino Fundamental',
+                fallbackTopic: topic || '',
+            });
+
+            const introText = `Prontinho! Transformei nossa conversa em um **Quiz de ${quizBundle.questions.length} questões** sobre **${quizBundle.title}** (perfil *${preset.label}*). Você pode conferir o gabarito aqui na prévia, pedir qualquer ajuste conversando comigo ou abrir direto no Estúdio de Quiz para imprimir em A4, jogar ou enviar para a Roleta!`;
+
+            const fullReply = `${introText}\n\n${serializeQuizBlock(quizBundle)}`;
+            const nextMessages = [...messages, { role: 'model', parts: [{ text: fullReply }] }];
+            setMessages(nextMessages);
+            ensureChatTabExists(nextMessages);
+            toast(`Quiz "${quizBundle.title}" com ${quizBundle.questions.length} questões pronto no chat!`);
+        } catch (err) {
+            console.error('[ChatDracker] Erro ao gerar quiz da conversa:', err);
+            toast(err.message || 'Não foi possível criar o Quiz agora. Tente novamente.');
+        } finally {
+            setIsGeneratingQuiz(false);
+        }
+    };
+
+    const handleSyncRouletteToTab = useCallback(
+        (rouletteBundle, options = {}) => {
+            if (!rouletteBundle) return;
+            const {
+                openTab = false,
+                createNewTab = false,
+                classId: chosenClassId = '',
+                messageKey = '',
+            } = options;
+
+            const currentTabs = tabsRef.current || [];
+            const visibleRouletteTabs = currentTabs.filter((t) => t.type === 'roulette' && !t.hidden);
+            const targetTab = createNewTab
+                ? null
+                : (activeTabId &&
+                      visibleRouletteTabs.find((t) => t.sourceChatTabId === activeTabId)) ||
+                  visibleRouletteTabs[visibleRouletteTabs.length - 1] ||
+                  null;
+
+            const { nextQuestions, summary } = mergeRoulettePayload(
+                targetTab?.questions || [],
+                rouletteBundle
+            );
+
+            if (!nextQuestions || nextQuestions.length === 0) {
+                toast('A Roleta ficou sem perguntas após a alteração. Mantenha ou adicione ao menos uma pergunta.');
+                return;
+            }
+
+            const resolvedTopic =
+                rouletteBundle.topic ||
+                targetTab?.topic ||
+                topic ||
+                'Roleta Pedagógica';
+            const resolvedTitle =
+                rouletteBundle.title ||
+                targetTab?.title ||
+                (resolvedTopic ? `Roleta: ${resolvedTopic}` : 'Roleta do Drácker');
+
+            const resolvedClassId =
+                chosenClassId ||
+                targetTab?.classId ||
+                defaultRouletteClassId ||
+                undefined;
+            const resolvedClass =
+                (classes || []).find((c) => String(c.id) === String(resolvedClassId)) ||
+                targetTab?.classData ||
+                undefined;
+
+            if (targetTab) {
+                updateActivityData(targetTab.id, {
+                    ...(rouletteBundle.title ? { title: rouletteBundle.title } : {}),
+                    ...(rouletteBundle.topic ? { topic: rouletteBundle.topic } : {}),
+                    ...(chosenClassId && resolvedClass
+                        ? { classId: resolvedClass.id, classData: resolvedClass }
+                        : {}),
+                    content: `Roleta sobre ${resolvedTopic}`,
+                    questions: nextQuestions,
+                    sourceChatTabId: activeTabId || targetTab.sourceChatTabId || null,
+                    lastUpdatedFromChatAt: Date.now(),
+                });
+                if (openTab && selectActivityTab) {
+                    selectActivityTab(targetTab.id);
+                }
+            } else if (addActivityTab) {
+                addActivityTab(
+                    {
+                        title: resolvedTitle,
+                        type: 'roulette',
+                        content: `Roleta sobre ${resolvedTopic}`,
+                        topic: resolvedTopic,
+                        ...(resolvedClassId ? { classId: resolvedClassId } : {}),
+                        ...(resolvedClass ? { classData: resolvedClass } : {}),
+                        questions: nextQuestions,
+                        sourceChatTabId: activeTabId || null,
+                        lastUpdatedFromChatAt: Date.now(),
+                    },
+                    { activate: openTab }
+                );
+            }
+
+            if (messageKey) {
+                setSyncedRouletteMsgKeys((prev) => ({ ...prev, [messageKey]: true }));
+            }
+
+            if (openTab) {
+                toast(`Abrindo "${resolvedTitle}" (${summary.total} perguntas) na Roleta Pedagógica!`);
+            } else if (rouletteBundle.action === 'remove_questions') {
+                toast(`${summary.removed} pergunta(s) removida(s) da Roleta (${summary.total} restantes).`);
+            } else if (rouletteBundle.action === 'update_questions') {
+                toast(`Roleta atualizada na aba "${resolvedTitle}" (${summary.total} perguntas)!`);
+            } else if (rouletteBundle.action === 'append_questions') {
+                toast(`+${summary.added} pergunta(s) adicionada(s) à Roleta (${summary.total} no total)!`);
+            } else {
+                toast(`Roleta "${resolvedTitle}" (${summary.total} perguntas) salva!`);
+            }
+        },
+        [activeTabId, addActivityTab, classes, defaultRouletteClassId, selectActivityTab, topic, updateActivityData]
+    );
+
+    const handleGenerateRouletteFromChat = async (
+        count = rouletteMenuCount,
+        presetId = rouletteMenuPreset,
+        format = rouletteMenuFormat
+    ) => {
+        setShowRouletteMenu(false);
+        if (!apiKey || !geminiService) {
+            toast('Por favor, configure sua Chave de API nas configurações antes de criar a Roleta.');
+            if (setShowSettings) setShowSettings(true);
+            return;
+        }
+        if (messages.length < 2) {
+            toast('Converse um pouquinho com o Drácker sobre o tema antes de gerar perguntas da Roleta!');
+            return;
+        }
+
+        const preset =
+            ROULETTE_DIFFICULTY_PRESETS.find((p) => p.id === presetId) ||
+            ROULETTE_DIFFICULTY_PRESETS[0];
+
+        try {
+            setIsGeneratingRoulette(true);
+            toast(
+                `O Drácker está montando ${count} perguntas da Roleta (${preset.label}${format === 'multiple_choice' ? ' • A–D' : ' • Oral'}) a partir da conversa...`
+            );
+
+            const rouletteBundle = await generateRouletteQuestionsFromChat({
+                geminiService,
+                model: selectedModel,
+                messages,
+                questionCount: count,
+                difficultyDist: preset.dist,
+                format,
+                gradeLevel: difficulty || 'Ensino Fundamental',
+                fallbackTopic: topic || '',
+            });
+
+            const modeLabel = format === 'multiple_choice' ? 'com alternativas A–D' : 'no formato oral de sala';
+            const introText = `Prontinho! Preparei um banco com **${rouletteBundle.questions.length} perguntas graduadas** para a **${rouletteBundle.title}** (${modeLabel}, perfil *${preset.label}*). Você pode filtrar por dificuldade, conferir as respostas esperadas, pedir ajustes aqui no chat ou abrir direto na Roleta Pedagógica!`;
+
+            const fullReply = `${introText}\n\n${serializeRouletteBlock(rouletteBundle)}`;
+            const nextMessages = [...messages, { role: 'model', parts: [{ text: fullReply }] }];
+            setMessages(nextMessages);
+            ensureChatTabExists(nextMessages);
+            toast(`Roleta "${rouletteBundle.title}" com ${rouletteBundle.questions.length} perguntas pronta no chat!`);
+        } catch (err) {
+            console.error('[ChatDracker] Erro ao gerar perguntas da roleta:', err);
+            toast(err.message || 'Não foi possível criar as perguntas da Roleta agora. Tente novamente.');
+        } finally {
+            setIsGeneratingRoulette(false);
+        }
+    };
+
     const getSystemPrompt = (mode, isFirstInteraction, options = {}) => {
         const { enableActionButtons = true } = options;
         const platformKnowledge = buildPlatformKnowledgePrompt({
@@ -509,7 +870,7 @@ TRATAMENTO INCLUSIVO E PADRONIZADO (OBRIGATÓRIO):
 - Sempre trate e se refira a quem está conversando com você como "docente" ou "você" — nunca use "professor" nem "professora", garantindo linguagem padronizada e inclusiva para qualquer docente.
 
 INTENÇÃO E CONTINUIDADE:
-- No início de uma conversa nova, ofereça o menu História, Metodologia, Cards Colecionáveis, Questionamentos ou Ajuda na Plataforma. A escolha digitada pela pessoa docente determina o fluxo da conversa e prevalece sobre o modo combinado que aparece selecionado por padrão; os botões continuam disponíveis para mudar manualmente o formato. Questionamentos, Cards Colecionáveis ou Ajuda na Plataforma seguem seu próprio objetivo sem criar automaticamente história ou plano. Se a intenção não estiver clara, pergunte qual opção deseja.
+- No início de uma conversa nova, ofereça o menu História, Metodologia, Quiz ou Roleta Pedagógica, Cards Colecionáveis, Questionamentos ou Ajuda na Plataforma. A escolha digitada pela pessoa docente determina o fluxo da conversa e prevalece sobre o modo combinado que aparece selecionado por padrão; os botões continuam disponíveis para mudar manualmente o formato. Quiz, Roleta Pedagógica, Cards Colecionáveis, Questionamentos ou Ajuda na Plataforma seguem seu próprio objetivo sem criar automaticamente história ou plano. Se a intenção não estiver clara, pergunte qual opção deseja.
 - Preserve tema, faixa etária, contexto e decisões já compartilhados. Ao mudar da conversa com docente para uma história dirigida aos estudantes, faça uma transição breve e natural, sem parecer outro assistente.
 - Responda ao pedido mais recente. Em ajustes, altere somente o trecho pedido; em dúvidas pontuais ou ajuda sobre a plataforma, responda diretamente. Não repita saudações, perguntas, elogios, planos ou explicações já dados. Elogie apenas algo específico e genuíno, sem repetir o nome.
 - Se faltar uma informação essencial, faça no máximo uma pergunta objetiva. Caso contrário, explicite brevemente uma suposição razoável e prossiga.
@@ -672,7 +1033,9 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
         stopFallbackAudio();
         try {
             setIsDrackerSpeaking(true);
-            const { cleanText: withoutActions } = extractPlatformActions(stripCardBlocks(text));
+            const { cleanText: withoutActions } = extractPlatformActions(
+                stripRouletteBlocks(stripQuizBlocks(stripCardBlocks(text)))
+            );
             const cleanText = geminiService.cleanTextForSpeech(withoutActions);
             const { url } = await geminiService.generateSpeechAudioUrl(cleanText, {
                 voice: liveVoiceName || 'Puck',
@@ -913,8 +1276,13 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
 
         try {
             const prompt = getSystemPrompt(pedagogicMode, isFirstInteraction);
+            const isStructuredTurn =
+                STRUCTURED_GENERATION_INTENT_REGEX.test(textToSend) ||
+                Boolean(existingQuizTab) ||
+                Boolean(existingRouletteTab);
             const replyText = await geminiService.generateChatReply(newHistory, prompt, {
                 model: selectedModel,
+                maxOutputTokens: isStructuredTurn ? 8192 : 4000,
             });
             const modelMsg = { role: 'model', parts: [{ text: replyText }] };
             setMessages(prev => [...prev, modelMsg]);
@@ -1047,15 +1415,25 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
                 {messages.map((msg, idx) => {
                     const isUser = msg.role === 'user';
                     const rawText = msg.parts?.[0]?.text || '';
+                    const messageKey = `msg-${idx}`;
                     const { cleanText: textWithoutCards, cardBundle } = isUser
                         ? { cleanText: rawText, cardBundle: null }
-                        : extractCardPayloadsFromMessage(rawText, `msg-${idx}`);
+                        : extractCardPayloadsFromMessage(rawText, messageKey);
+                    const { cleanText: textWithoutQuiz, quizBundle } = isUser
+                        ? { cleanText: textWithoutCards, quizBundle: null }
+                        : extractQuizPayloadFromMessage(textWithoutCards, messageKey);
+                    const { cleanText: textWithoutBundles, rouletteBundle } = isUser
+                        ? { cleanText: textWithoutQuiz, rouletteBundle: null }
+                        : extractRoulettePayloadFromMessage(textWithoutQuiz, messageKey);
                     const { cleanText, actions: rawPlatformActions } = isUser
                         ? { cleanText: rawText, actions: [] }
-                        : extractPlatformActions(textWithoutCards);
-                    const platformActions = cardBundle
-                        ? rawPlatformActions.filter((a) => a.id !== 'trading_cards')
-                        : rawPlatformActions;
+                        : extractPlatformActions(textWithoutBundles);
+                    const platformActions = rawPlatformActions.filter((a) => {
+                        if (cardBundle && a.id === 'trading_cards') return false;
+                        if (quizBundle && a.id === 'quiz') return false;
+                        if (rouletteBundle && a.id === 'roulette') return false;
+                        return true;
+                    });
                     return (
                         <div key={idx} className={`flex w-full items-start gap-2.5 sm:gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
                             
@@ -1123,6 +1501,32 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
                                             savedCardIds={savedCardIds}
                                             onSaveCards={handleSyncCardsToCreator}
                                             onUpdateCardImage={handleUpdateChatCardImage}
+                                        />
+                                    )}
+
+                                    {/* Prévia Visual Interativa de Quiz criado/editado pelo Drácker */}
+                                    {!isUser && quizBundle && (
+                                        <ChatQuizPreview
+                                            quizBundle={quizBundle}
+                                            hasExistingQuizTab={Boolean(existingQuizTab?.quizData?.questions?.length)}
+                                            isSynced={Boolean(syncedQuizMsgKeys[messageKey])}
+                                            onSaveQuiz={(bundle, opts) =>
+                                                handleSyncQuizToTab(bundle, { ...opts, messageKey })
+                                            }
+                                        />
+                                    )}
+
+                                    {/* Prévia Visual Interativa de Roleta criada/editada pelo Drácker */}
+                                    {!isUser && rouletteBundle && (
+                                        <ChatRoulettePreview
+                                            rouletteBundle={rouletteBundle}
+                                            classes={classes || []}
+                                            defaultClassId={defaultRouletteClassId}
+                                            hasExistingRouletteTab={Boolean(existingRouletteTab?.questions?.length)}
+                                            isSynced={Boolean(syncedRouletteMsgKeys[messageKey])}
+                                            onSaveRoulette={(bundle, opts) =>
+                                                handleSyncRouletteToTab(bundle, { ...opts, messageKey })
+                                            }
                                         />
                                     )}
 
@@ -1195,6 +1599,153 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
 
             {/* Input Area Fixo colado na parte inferior com plano externo transparente */}
             <div className="sticky bottom-0 px-2 pb-2 sm:px-5 sm:pb-3 md:px-8 pt-2 z-20 shrink-0 bg-white/90 backdrop-blur-md border-t border-brown-200/60 shadow-[0_-8px_20px_rgba(76,50,36,0.06)]">
+
+                {/* Mini-painel flutuante de escolha rápida para Gerar Perguntas da Roleta */}
+                {showRouletteMenu && !isGeneratingRoulette && messages.length >= 2 && (
+                    <div className="max-w-6xl mx-auto mb-2 px-3 py-2.5 rounded-2xl bg-gradient-to-r from-orange-50 via-amber-50 to-rose-50 border border-orange-200 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-black text-orange-950 flex items-center gap-1.5">
+                                <Dices className="w-3.5 h-3.5 text-orange-600" />
+                                Gerar Roleta da conversa:
+                            </span>
+                            <div className="inline-flex items-center gap-1 bg-white/90 p-0.5 rounded-xl border border-orange-200">
+                                {ROULETTE_COUNT_OPTIONS.map((cnt) => (
+                                    <button
+                                        key={cnt}
+                                        type="button"
+                                        onClick={() => setRouletteMenuCount(cnt)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                                            rouletteMenuCount === cnt
+                                                ? 'bg-orange-600 text-white shadow-2xs'
+                                                : 'text-orange-900 hover:bg-orange-50'
+                                        }`}
+                                    >
+                                        {cnt} P
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="inline-flex items-center gap-1 bg-white/90 p-0.5 rounded-xl border border-orange-200">
+                                {[
+                                    { id: 'oral', label: 'Oral' },
+                                    { id: 'multiple_choice', label: 'Com A–D' },
+                                ].map((fmt) => (
+                                    <button
+                                        key={fmt.id}
+                                        type="button"
+                                        onClick={() => setRouletteMenuFormat(fmt.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                                            rouletteMenuFormat === fmt.id
+                                                ? 'bg-rose-600 text-white shadow-2xs'
+                                                : 'text-brown-800 hover:bg-rose-50'
+                                        }`}
+                                    >
+                                        {fmt.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="inline-flex items-center gap-1 bg-white/90 p-0.5 rounded-xl border border-orange-200">
+                                {ROULETTE_DIFFICULTY_PRESETS.map((preset) => (
+                                    <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() => setRouletteMenuPreset(preset.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                                            rouletteMenuPreset === preset.id
+                                                ? 'bg-amber-600 text-white shadow-2xs'
+                                                : 'text-brown-800 hover:bg-amber-50'
+                                        }`}
+                                        title={preset.desc}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    handleGenerateRouletteFromChat(
+                                        rouletteMenuCount,
+                                        rouletteMenuPreset,
+                                        rouletteMenuFormat
+                                    )
+                                }
+                                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white text-xs font-black transition-all cursor-pointer active:scale-95 shadow-xs"
+                            >
+                                🎲 Criar Roleta ({rouletteMenuCount} perguntas)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowRouletteMenu(false)}
+                                className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-brown-700 border border-brown-200 text-xs font-bold cursor-pointer"
+                            >
+                                Fechar
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {/* Mini-painel flutuante de escolha rápida para Gerar Quiz da Conversa */}
+                {showQuizMenu && !isGeneratingQuiz && messages.length >= 2 && (
+                    <div className="max-w-6xl mx-auto mb-2 px-3 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-indigo-50 border border-teal-200 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-black text-teal-950 flex items-center gap-1.5">
+                                <BrainCircuit className="w-3.5 h-3.5 text-teal-600" />
+                                Gerar Quiz da conversa:
+                            </span>
+                            <div className="inline-flex items-center gap-1 bg-white/90 p-0.5 rounded-xl border border-teal-200">
+                                {QUIZ_COUNT_OPTIONS.map((cnt) => (
+                                    <button
+                                        key={cnt}
+                                        type="button"
+                                        onClick={() => setQuizMenuCount(cnt)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                                            quizMenuCount === cnt
+                                                ? 'bg-teal-600 text-white shadow-2xs'
+                                                : 'text-teal-900 hover:bg-teal-50'
+                                        }`}
+                                    >
+                                        {cnt} Q
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="inline-flex items-center gap-1 bg-white/90 p-0.5 rounded-xl border border-teal-200">
+                                {QUIZ_DIFFICULTY_PRESETS.map((preset) => (
+                                    <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() => setQuizMenuPreset(preset.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition-all cursor-pointer ${
+                                            quizMenuPreset === preset.id
+                                                ? 'bg-indigo-600 text-white shadow-2xs'
+                                                : 'text-brown-800 hover:bg-indigo-50'
+                                        }`}
+                                        title={preset.desc}
+                                    >
+                                        {preset.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => handleGenerateQuizFromChat(quizMenuCount, quizMenuPreset)}
+                                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white text-xs font-black transition-all cursor-pointer active:scale-95 shadow-xs"
+                            >
+                                ✨ Criar Quiz ({quizMenuCount} questões)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowQuizMenu(false)}
+                                className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-brown-700 border border-brown-200 text-xs font-bold cursor-pointer"
+                            >
+                                Fechar
+                            </button>
+                        </div>
+                    </div>
+                )}
 
                 {/* Mini-painel flutuante de escolha rápida para Gerar Cards da Conversa (fora do overflow-x-auto) */}
                 {showCardsMenu && !isGeneratingCards && messages.length >= 2 && (
@@ -1353,10 +1904,98 @@ IDENTIDADE E ESTILO DE VOZ AO VIVO (OBRIGATÓRIO):
                             </button>
                         )}
 
+                        {/* Botão Rápido: Transformar Conversa em Quiz (5 a 20 questões) */}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowCardsMenu(false);
+                                setShowRouletteMenu(false);
+                                setShowQuizMenu((v) => !v);
+                            }}
+                            disabled={isGeneratingQuiz || messages.length < 2}
+                            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-black transition-all cursor-pointer shadow-xs active:scale-95 shrink-0 ${
+                                messages.length >= 2
+                                    ? 'bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white shadow-teal-600/20'
+                                    : 'bg-stone-200/80 text-stone-400 opacity-60 cursor-not-allowed border border-stone-200'
+                            }`}
+                            title="Transformar a conversa atual em um Quiz pedagógico (5 a 20 questões)"
+                        >
+                            {isGeneratingQuiz ? (
+                                <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Criando Quiz...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <BrainCircuit className="w-3.5 h-3.5" />
+                                    <span>Gerar Quiz</span>
+                                    <ChevronDown className={`w-3 h-3 opacity-85 transition-transform ${showQuizMenu ? 'rotate-180' : ''}`} />
+                                </>
+                            )}
+                        </button>
+
+                        {existingQuizTab && (existingQuizTab.quizData?.questions?.length || 0) > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => selectActivityTab(existingQuizTab.id)}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 transition-colors cursor-pointer shrink-0"
+                                title={`Abrir Quiz no Estúdio: ${existingQuizTab.title || 'Quiz'}`}
+                            >
+                                <BrainCircuit className="w-3.5 h-3.5" />
+                                <span>Abrir Quiz ({existingQuizTab.quizData.questions.length})</span>
+                            </button>
+                        )}
+
+                        {/* Botão Rápido: Transformar Conversa em Perguntas da Roleta (10 a 20 perguntas) */}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setShowCardsMenu(false);
+                                setShowQuizMenu(false);
+                                setShowRouletteMenu((v) => !v);
+                            }}
+                            disabled={isGeneratingRoulette || messages.length < 2}
+                            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-black transition-all cursor-pointer shadow-xs active:scale-95 shrink-0 ${
+                                messages.length >= 2
+                                    ? 'bg-gradient-to-r from-orange-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white shadow-orange-500/20'
+                                    : 'bg-stone-200/80 text-stone-400 opacity-60 cursor-not-allowed border border-stone-200'
+                            }`}
+                            title="Transformar a conversa atual em perguntas graduadas para a Roleta Pedagógica (10 a 20 perguntas)"
+                        >
+                            {isGeneratingRoulette ? (
+                                <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Criando Roleta...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <Dices className="w-3.5 h-3.5" />
+                                    <span>Gerar Roleta</span>
+                                    <ChevronDown className={`w-3 h-3 opacity-85 transition-transform ${showRouletteMenu ? 'rotate-180' : ''}`} />
+                                </>
+                            )}
+                        </button>
+
+                        {existingRouletteTab && (existingRouletteTab.questions?.length || 0) > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => selectActivityTab(existingRouletteTab.id)}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors cursor-pointer shrink-0"
+                                title={`Abrir Roleta Pedagógica: ${existingRouletteTab.title || 'Roleta'}`}
+                            >
+                                <Dices className="w-3.5 h-3.5" />
+                                <span>Abrir Roleta ({existingRouletteTab.questions.length})</span>
+                            </button>
+                        )}
+
                         {/* Botão Rápido: Transformar Conversa em Trading Cards (1 Card ou Baralho 4 Cards) */}
                         <button
                             type="button"
-                            onClick={() => setShowCardsMenu((v) => !v)}
+                            onClick={() => {
+                                setShowQuizMenu(false);
+                                setShowRouletteMenu(false);
+                                setShowCardsMenu((v) => !v);
+                            }}
                             disabled={isGeneratingCards || messages.length < 2}
                             className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl text-xs font-black transition-all cursor-pointer shadow-xs active:scale-95 shrink-0 ${
                                 messages.length >= 2

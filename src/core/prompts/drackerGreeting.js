@@ -7,9 +7,10 @@ export const DRACKER_INITIAL_GREETING = `Olá! Sou o Drácker, seu parceiro para
 
 1. **História** para sua turma
 2. **Metodologia** e, depois, um plano de aula
-3. **Cards Colecionáveis** (crie e edite 1 card ou um baralho completo conversando comigo)
-4. **Questionamentos** sobre outro assunto ou uma dúvida
-5. **Ajuda na Plataforma** (como usar ou abrir Quiz, Roleta, RPG, Frações, PDFs e mais)
+3. **Quiz ou Roleta Pedagógica** (crie, revise e edite questões de Quiz ou perguntas graduadas da Roleta direto aqui no chat)
+4. **Cards Colecionáveis** (crie e edite 1 card ou um baralho completo conversando comigo)
+5. **Questionamentos** sobre outro assunto ou uma dúvida
+6. **Ajuda na Plataforma** (como usar ou abrir RPG, Frações, Caça-Palavras, Cruzadinha, PDFs e mais)
 
 Responda com uma opção ou diga direto o que precisa!`;
 

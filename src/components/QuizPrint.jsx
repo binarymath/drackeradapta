@@ -49,8 +49,16 @@ export const QuizPrint = ({
         }));
     });
 
-    const buildOptions = (q) =>
-        [q.correct_answer, ...(q.distractors || [])].slice(0, 5);
+    const buildOptions = (q) => {
+        if (
+            Array.isArray(q.ordered_options) &&
+            q.ordered_options.length >= 2 &&
+            q.ordered_options.includes(q.correct_answer)
+        ) {
+            return q.ordered_options.slice(0, 5);
+        }
+        return [q.correct_answer, ...(q.distractors || [])].slice(0, 5);
+    };
 
     const difficultyMeta = {
         easy:   { label: 'Fácil',   cls: 'qp-diff--easy' },

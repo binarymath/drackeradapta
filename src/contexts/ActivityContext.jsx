@@ -318,6 +318,12 @@ export const ActivityProvider = ({ children }) => {
         });
         if (activate) {
             setActiveTabId(tabId);
+            if (activityData.type) {
+                setActivityType(activityData.type);
+            }
+            if (activityData.type !== 'chat_dracker' && activityData.title) {
+                setTopic(activityData.title);
+            }
         }
         return tabId;
     };

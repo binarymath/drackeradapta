@@ -350,6 +350,8 @@ export async function generateTradingCardsFromChat({
       const speaker = m.role === 'user' ? 'Docente' : 'Drácker';
       const raw = String(m.parts?.[0]?.text || '')
         .replace(/\[\[CARD_CREATE\]\][\s\S]*?\[\[\/CARD_CREATE\]\]/gi, '')
+        .replace(/\[\[QUIZ_CREATE\]\][\s\S]*?\[\[\/QUIZ_CREATE\]\]/gi, '')
+        .replace(/\[\[ROULETTE_CREATE\]\][\s\S]*?\[\[\/ROULETTE_CREATE\]\]/gi, '')
         .replace(/\[\[ABRIR:[^\]]+\]\]/gi, '')
         .trim();
       if (!raw) return null;

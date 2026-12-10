@@ -6,6 +6,8 @@
  */
 
 import { buildChatCardBridgePrompt } from './chatCardBridge';
+import { buildChatQuizBridgePrompt } from './chatQuizBridge';
+import { buildChatRouletteBridgePrompt } from './chatRouletteBridge';
 
 export const PLATFORM_TOOLS = [
   {
@@ -232,6 +234,32 @@ export function buildPlatformKnowledgePrompt({
     enableCardCreation: enableActionButtons,
   });
 
+  // Coleta o Quiz vinculado ao chat ou o Quiz aberto mais recente no projeto
+  const visibleQuizTabs = (tabs || []).filter((t) => t.type === 'quiz' && !t.hidden);
+  const linkedQuizTab =
+    (activeChatTabId &&
+      visibleQuizTabs.find((t) => t.quizData?.sourceChatTabId === activeChatTabId)) ||
+    visibleQuizTabs[visibleQuizTabs.length - 1] ||
+    null;
+  const quizBridgeSection = buildChatQuizBridgePrompt({
+    existingQuizTab: linkedQuizTab,
+    enableQuizCreation: enableActionButtons,
+  });
+
+  // Coleta a Roleta vinculada ao chat ou a aba de Roleta aberta mais recente no projeto
+  const visibleRouletteTabs = (tabs || []).filter((t) => t.type === 'roulette' && !t.hidden);
+  const linkedRouletteTab =
+    (activeChatTabId &&
+      visibleRouletteTabs.find((t) => t.sourceChatTabId === activeChatTabId)) ||
+    visibleRouletteTabs[visibleRouletteTabs.length - 1] ||
+    null;
+  const rouletteBridgeSection = buildChatRouletteBridgePrompt({
+    existingRouletteTab: linkedRouletteTab,
+    classes,
+    selectedClassId,
+    enableRouletteCreation: enableActionButtons,
+  });
+
   const openTabs = (tabs || [])
     .filter((t) => !t.hidden && t.type !== 'about_system')
     .slice(0, 12)
@@ -292,7 +320,11 @@ COMO AJUDAR EM TAREFAS DA PLATAFORMA:
 - Quando docente perguntar "como faço...", "onde fica...", "qual ferramenta usar para..." ou pedir uma atividade pronta do sistema (quiz, roleta, caça-palavras, cruzadinha, dominó, cards, RPG, frações, reta numérica, música, PDF, etc.), indique a ferramenta exata da plataforma, dê um passo a passo curto e objetivo, e sugira qual melhor se encaixa no objetivo pedagógico da aula.
 - Se quiser criar uma história, metodologia ou livro (10/20 páginas), você mesmo conduz aqui no Chat e lembra que basta clicar em "Gerar Livro / Guia / Completo" acima do campo de texto quando terminar.
 - Se quiser criar ou editar Trading Cards / Cards Colecionáveis, você mesmo já monta e ajusta os cards aqui no Chat (seguindo a seção de Integração Direta com o Criador de Cards abaixo).
+- Se quiser criar, revisar ou editar um Quiz / Avaliação de múltipla escolha, você mesmo já monta e ajusta as questões aqui no Chat (seguindo a seção de Integração Direta com o Estúdio de Quiz abaixo).
+- Se quiser criar, revisar ou editar perguntas para a Roleta Pedagógica, você mesmo já monta e ajusta o banco de perguntas aqui no Chat (seguindo a seção de Integração Direta com a Roleta Pedagógica abaixo) — podendo inclusive adaptar perguntas entre Quiz e Roleta na mesma conversa.
 ${cardBridgeSection}
+${quizBridgeSection}
+${rouletteBridgeSection}
 ${actionInstruction}`.trim();
 }
 
